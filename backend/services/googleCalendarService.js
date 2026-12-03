@@ -407,8 +407,8 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
     if (explicitYear) {
       return explicitYear < 100 ? 2000 + explicitYear : explicitYear;
     }
-    // Si el mes consultado es anterior al mes actual por más de 2 meses, asumir próximo año; de lo contrario año actual
-    if (monthNum < refMonth - 1) {
+    // Si el mes consultado ya pasó en el año actual, asumir próximo año; de lo contrario año actual
+    if (monthNum < refMonth) {
       return refYear + 1;
     }
     return refYear;
@@ -591,6 +591,34 @@ const buildOccupancyByNight = (busyEvents = []) => {
 };
 
 /**
+ * Determina si un mensaje es ÚNICAMENTE un saludo inicial (sin fecha, pregunta ni solicitud concreta)
+ */
+const isPureGreetingMessage = (text = '', extractedDates = []) => {
+  if (Array.isArray(extractedDates) && extractedDates.length > 0) return false;
+  const norm = normalizeMatchText(text)
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return true;
+
+  const withoutGreetings = norm
+    .replace(/\b(hola+|hey+|hi+|hello+|muy|feliz|excelente|lindo|linda|buenas?|buenos?|buen|dias?|tardes?|noches?|saludos?|cordial|saludo|estimad[oa]s?|lucas|la\s+font|ecolodge|como\s+estas?|como\s+estan?|como\s+te\s+va|como\s+les\s+va|que\s+tal|todo\s+bien|mucho\s+gusto|how\s+are\s+you|good\s+morning|good\s+afternoon|good\s+evening|bonjour|bonsoir)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return withoutGreetings.length === 0;
+};
+
+/**
+ * Determina si el mensaje expresa intención directa de reservar o consultar disponibilidad
+ */
+const hasReservationOrAvailabilityIntent = (text = '') => {
+  const norm = normalizeMatchText(text);
+  if (!norm) return false;
+  return /\b(reserv\w*|disponib\w*|agendar|separar|apartar|cotiz\w*|estadi\w*|hosped\w*|aloj\w*|quedarnos|quedarme|ir\s+el|ir\s+para)\b/i.test(norm);
+};
+
+/**
  * Determina qué suite(s) deben mostrarse en fotos/información según si el cliente
  * ya definió una fecha en la conversación y cuál es la disponibilidad en Google Calendar.
  * - Si el cliente NO ha definido fecha aún: mostrar fotos de ambas cabañas (Noire y Blanc).
@@ -602,14 +630,35 @@ const buildOccupancyByNight = (busyEvents = []) => {
  */
 const resolvePhotoSuitePolicy = (busyEvents = [], { userMessage = '', history = [] } = {}) => {
   const nightsMap = buildOccupancyByNight(busyEvents);
+  const now = new Date();
+  const userHistoryMsgs = Array.isArray(history)
+    ? history.filter(m => m.role === 'user').slice(-6).map(m => m.content || '')
+    : [];
 
-  // Extraer fechas mencionadas únicamente por el cliente (mensajes de rol 'user' + mensaje actual)
-  const userMessagesText = [
-    ...(Array.isArray(history) ? history.filter(m => m.role === 'user').slice(-6).map(m => m.content || '') : []),
-    userMessage || ''
-  ].join(' ');
+  // Priorizar las fechas mencionadas en el mensaje actual del cliente para que un cambio de fecha
+  // no quede contaminado por fechas anteriores descartadas/ocupadas.
+  const currentDates = extractQueriedDatesFromText(userMessage || '', now);
+  const isCheckOutOnlyFollowUp =
+    currentDates.length === 1 &&
+    /\b(salir|salida|check\s*-?\s*out)\b/i.test(userMessage || '') &&
+    !/\b(entrar|entrada|check\s*-?\s*in|del)\b/i.test(userMessage || '');
 
-  const clientDefinedDates = extractQueriedDatesFromText(userMessagesText, new Date());
+  let relevantText = userMessage || '';
+  let clientDefinedDates = currentDates;
+
+  if (isCheckOutOnlyFollowUp && userHistoryMsgs.length > 0) {
+    relevantText = `${userHistoryMsgs[userHistoryMsgs.length - 1]} ${userMessage || ''}`;
+    clientDefinedDates = extractQueriedDatesFromText(relevantText, now);
+  } else if (clientDefinedDates.length === 0) {
+    for (let i = userHistoryMsgs.length - 1; i >= 0; i--) {
+      const histDates = extractQueriedDatesFromText(userHistoryMsgs[i], now);
+      if (histDates.length > 0) {
+        relevantText = userHistoryMsgs[i];
+        clientDefinedDates = histDates;
+        break;
+      }
+    }
+  }
 
   if (clientDefinedDates.length === 0) {
     return {
@@ -628,7 +677,7 @@ const resolvePhotoSuitePolicy = (busyEvents = [], { userMessage = '', history = 
   let stayNights = [...clientDefinedDates];
   if (
     stayNights.length >= 2 &&
-    /\b(al|hasta|salida|check\s*-?\s*out)\b/i.test(userMessagesText)
+    /\b(al|hasta|salida|salir|check\s*-?\s*out)\b/i.test(relevantText)
   ) {
     const lastYmd = stayNights[stayNights.length - 1];
     const prevYmd = stayNights[stayNights.length - 2];
@@ -938,10 +987,20 @@ const formatCalendarAvailabilityForPrompt = (busyEvents = [], { userMessage = ''
   const lines = [];
   lines.push(`📅 FECHA Y HORA ACTUAL DEL SISTEMA (Colombia): ${todayHuman} - ${bogotaTimeHuman} (franja: ${periodName})`);
   const isFirstConversationTurn = !Array.isArray(history) || history.length === 0;
+  const currentMsgDates = extractQueriedDatesFromText(userMessage || '', new Date());
+  const isPureGreeting = isPureGreetingMessage(userMessage || '', currentMsgDates);
+  const bookingOrAvailIntent = hasReservationOrAvailabilityIntent(userMessage || '');
+
   if (isNoireBlancHotel) {
     if (isFirstConversationTurn) {
-      lines.push(`👋 FORMATO DE SALUDO INICIAL (Solo para el primer mensaje de la conversación):`);
-      lines.push(`   "¡Hola!… Soy Lucas, asesor virtual de La Font Ecolodge. 🌿✨\n\nQué alegría que estés pensando en nosotros para tu próxima escapada.\n\nCuéntame, ¿qué te gustaría saber? ¡Será un gusto ayudarte! 🤩"`);
+      if (isPureGreeting) {
+        lines.push(`👋 FORMATO DE SALUDO INICIAL (El cliente solo envió un saludo sin consulta ni fecha aún):`);
+        lines.push(`   "¡Hola!… Soy Lucas, asesor virtual de La Font Ecolodge. 🌿✨\n\nQué alegría que estés pensando en nosotros para tu próxima escapada.\n\nCuéntame, ¿qué te gustaría saber? ¡Será un gusto ayudarte! 🤩"`);
+      } else {
+        lines.push(`👋 PRIMER MENSAJE CON CONSULTA O SOLICITUD CONCRETA (OBLIGATORIO SALUDAR Y RESPONDER EN EL MISMO MENSAJE):`);
+        lines.push(`   • Está ESTRICTAMENTE PROHIBIDO responder solo con el saludo de bienvenida o cerrar con "Cuéntame, ¿qué te gustaría saber?".`);
+        lines.push(`   • Inicia con un saludo y presentación breve (ej. "¡Hola! Soy Lucas, asesor virtual de La Font Ecolodge. 🌿✨ Qué alegría que estés pensando en nosotros para tu próxima escapada.") e INMEDIATAMENTE en ese mismo mensaje responde por completo lo que preguntó o solicitó el cliente (incluyendo disponibilidad real del calendario y tarifa oficial si dio una fecha).`);
+      }
     } else {
       lines.push(`💬 CONVERSACIÓN ACTIVA (YA SALUDADO): NO repitas el saludo oficial ni empieces con "Hola." cada respuesta; responde con naturalidad y continuidad al mensaje del cliente.`);
     }
@@ -958,6 +1017,38 @@ const formatCalendarAvailabilityForPrompt = (busyEvents = [], { userMessage = ''
     lines.push(`  7. FLUIDEZ CONVERSACIONAL Y CERO INSISTENCIA CON FECHAS: NO termines tus mensajes repitiendo "¿Te gustaría que verifiquemos disponibilidad para alguna fecha en especial?" ni "¿Te gustaría que verifiquemos las fechas exactas... para confirmar tu reserva?". Si el cliente está preguntando por fotos, diferencias entre suites, alimentación, planes turísticos, servicios adicionales, mascotas u horarios, respóndele con calidez sobre la experiencia SIN presionarlo por una fecha al final del mensaje.`);
 
     const photoPolicy = resolvePhotoSuitePolicy(busyEvents, { userMessage, history });
+
+    // Directiva explícita cuando el cliente consulta una fecha o pide reservar directamente
+    if (photoPolicy.hasDefinedDate && (currentMsgDates.length > 0 || bookingOrAvailIntent)) {
+      const recentUserCombined = normalizeMatchText([
+        ...(Array.isArray(history) ? history.filter(m => m.role === 'user').slice(-3).map(m => m.content || '') : []),
+        userMessage || ''
+      ].join(' '));
+      const pickedNoire = /\bnoire\b/i.test(recentUserCombined);
+      const pickedBlanc = /\bblanc\b/i.test(recentUserCombined);
+      const hasSingleSuiteChoice = (pickedNoire && !pickedBlanc) || (pickedBlanc && !pickedNoire);
+      const chosenSuiteName = pickedNoire && !pickedBlanc ? 'Suite Noire' : 'Suite Blanc';
+      const datesLabel = photoPolicy.stayNights.map(formatHumanDateEs).join(', ');
+
+      lines.push(`📌 ACCIÓN OBLIGATORIA PARA LA CONSULTA DE FECHA/RESERVA (${datesLabel}):`);
+      if (photoPolicy.policyCode === 'DATE_BOTH_AVAILABLE_SHOW_BOTH') {
+        if (!hasSingleSuiteChoice) {
+          lines.push(`   • AMBAS suites (*Suite Noire* y *Suite Blanc*) están DISPONIBLES para esa fecha. Confirma inmediatamente la disponibilidad y la tarifa oficial de la noche (ver sección 🎯 abajo) y pregúntale directamente por cuál de las dos habitaciones (*Suite Noire* o *Suite Blanc*) está interesado(a) para continuar con su reserva (puedes ofrecerle también compartir fotos/detalles si aún no las conoce).`);
+        } else {
+          lines.push(`   • La *${chosenSuiteName}* está DISPONIBLE para esa fecha. Confirma inmediatamente la disponibilidad y la tarifa oficial de la noche (ver sección 🎯 abajo) e indícale con amabilidad los datos necesarios para avanzar con su reserva.`);
+        }
+      } else if (photoPolicy.policyCode === 'DATE_BLANC_BUSY_SHOW_ONLY_NOIRE') {
+        lines.push(`   • ÚNICAMENTE la *Suite Noire* está DISPONIBLE para esa fecha. Confirma en positivo SOLO la disponibilidad de la *Suite Noire* con su tarifa oficial (sin mencionar que la otra suite está ocupada, salvo que el cliente haya preguntado expresamente por la *Suite Blanc*) y pregúntale si desea reservarla o conocer sus fotos/detalles.`);
+      } else if (photoPolicy.policyCode === 'DATE_NOIRE_BUSY_SHOW_ONLY_BLANC') {
+        lines.push(`   • ÚNICAMENTE la *Suite Blanc* está DISPONIBLE para esa fecha. Confirma en positivo SOLO la disponibilidad de la *Suite Blanc* con su tarifa oficial (sin mencionar que la otra suite está ocupada, salvo que el cliente haya preguntado expresamente por la *Suite Noire*) y pregúntale si desea reservarla o conocer sus fotos/detalles.`);
+      } else {
+        lines.push(`   • Ambas suites (*Suite Noire* y *Suite Blanc*) están OCUPADAS para esa fecha. Infórmale con amabilidad que esa noche no hay disponibilidad y ofrécele de inmediato las fechas cercanas disponibles listadas en la sección 🎯 abajo.`);
+      }
+    } else if (!photoPolicy.hasDefinedDate && bookingOrAvailIntent) {
+      lines.push(`📌 ACCIÓN OBLIGATORIA PARA INTENCIÓN DE RESERVA SIN FECHA AÚN:`);
+      lines.push(`   • El cliente desea reservar pero aún no ha indicado la fecha ni la suite. Menciona nuestras dos suites (*Suite Noire* y *Suite Blanc*) y pregúntale en un solo mensaje para qué fecha(s) desea reservar y por cuál de las dos suites está interesado(a).`);
+    }
+
     lines.push(`📸 REGLA OBLIGATORIA PARA MOSTRAR / ENVIAR FOTOS DE LAS HABITACIONES O CABAÑAS (NOIRE Y BLANC):`);
     lines.push(`  - Si el cliente solicita fotos de las habitaciones/cabañas ANTES de definir una fecha: debes mostrar/enviar las fotos de LAS DOS cabañas (Suite Noire y Suite Blanc).`);
     lines.push(`  - Si el cliente YA definió una fecha:`);
@@ -1190,5 +1281,7 @@ module.exports = {
   getNoireBlancNightRateInfo,
   isPostponementEvent,
   parsePostponementEvent,
-  findMatchingPostponements
+  findMatchingPostponements,
+  isPureGreetingMessage,
+  hasReservationOrAvailabilityIntent
 };
