@@ -2,29 +2,31 @@ const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
-const { protect, authorize } = require('../middleware/auth');
+const { protect, authorize, getJwtSecret } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
 
-// Limitadores de velocidad contra ataques de fuerza bruta y creación masiva de cuentas
+// Limitadores de velocidad estrictos contra ataques de fuerza bruta y creación masiva de cuentas
 const loginLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutos
-  max: 30, // Permitir hasta 30 intentos antes de bloquear temporalmente
+  max: 8, // Máximo 8 intentos por IP cada 15 minutos
+  scope: 'auth-login',
   message: 'Demasiados intentos de inicio de sesión. Por seguridad, espera 15 minutos.'
 });
 
 const registerLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 30,
+  max: 5,
+  scope: 'auth-register',
   message: 'Demasiadas solicitudes de registro desde esta IP. Intenta más tarde.'
 });
 
-// Obtener secreto JWT con valor por defecto seguro
-const getJwtSecret = () => process.env.JWT_SECRET || 'tu_secreto_super_seguro_123';
-
-// Generar JWT
-const generateToken = (id) => {
-  return jwt.sign({ id }, getJwtSecret(), {
-    expiresIn: '30d'
+// Generar JWT con versión de token para revocación al cambiar contraseña
+const generateToken = (user) => {
+  const id = typeof user === 'object' ? user._id : user;
+  const tv = typeof user === 'object' ? (user.tokenVersion || 0) : 0;
+  return jwt.sign({ id, tv }, getJwtSecret(), {
+    algorithm: 'HS256',
+    expiresIn: process.env.JWT_EXPIRES_IN || '24h'
   });
 };
 
@@ -34,12 +36,11 @@ const getAuthenticatedAdmin = async (req) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, getJwtSecret());
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
     const caller = await User.findById(decoded.id).select('-password');
-    if (caller && caller.role === 'admin' && caller.active !== false) {
-      return caller;
-    }
-    return null;
+    if (!caller || caller.role !== 'admin' || caller.active === false) return null;
+    if (typeof decoded.tv === 'number' && (caller.tokenVersion || 0) !== decoded.tv) return null;
+    return caller;
   } catch {
     return null;
   }
@@ -71,7 +72,7 @@ router.post('/login', loginLimiter, async (req, res) => {
         username: user.username,
         role: user.role,
         active: user.active,
-        token: generateToken(user._id)
+        token: generateToken(user)
       });
     } else {
       res.status(401).json({ message: 'Usuario o contraseña inválidos' });
@@ -79,15 +80,14 @@ router.post('/login', loginLimiter, async (req, res) => {
   } catch (error) {
     console.error('❌ Error en /api/auth/login:', error);
     res.status(500).json({
-      message: 'Error interno al procesar el inicio de sesión',
-      error: error.message
+      message: 'Error interno al procesar el inicio de sesión'
     });
   }
 });
 
-// @desc    Registrar nuevo cliente
+// @desc    Registrar nuevo cliente (Por defecto SOLO Admin; registro público únicamente si ALLOW_PUBLIC_REGISTER=true)
 // @route   POST /api/auth/register
-// @access  Public (o solo Admin si ALLOW_PUBLIC_REGISTER=false)
+// @access  Private/Admin (por defecto)
 router.post('/register', registerLimiter, async (req, res) => {
   const rawUsername = typeof req.body.username === 'string' ? req.body.username : '';
   const username = rawUsername.trim();
@@ -95,15 +95,16 @@ router.post('/register', registerLimiter, async (req, res) => {
   const { role } = req.body;
   const adminUsername = (process.env.ADMIN_USERNAME || 'oscarhenao').trim();
 
-  if (!username || !password || password.length < 6) {
-    return res.status(400).json({ message: ' Se requiere un usuario válido y una contraseña de al menos 6 caracteres' });
+  if (!username || !password || password.length < 8) {
+    return res.status(400).json({ message: 'Se requiere un usuario válido y una contraseña de al menos 8 caracteres' });
   }
 
   try {
     const adminCaller = await getAuthenticatedAdmin(req);
 
-    // Si se deshabilita el registro público por variable de entorno, exigir token de Admin
-    if (process.env.ALLOW_PUBLIC_REGISTER === 'false' && !adminCaller) {
+    // SEGURIDAD POR DEFECTO: Solo el administrador puede crear cuentas a menos que ALLOW_PUBLIC_REGISTER sea explícitamente 'true'
+    const allowPublic = process.env.ALLOW_PUBLIC_REGISTER === 'true';
+    if (!allowPublic && !adminCaller) {
       return res.status(403).json({
         message: 'El registro público está deshabilitado. Solicita tu cuenta al administrador.'
       });
@@ -137,12 +138,13 @@ router.post('/register', registerLimiter, async (req, res) => {
         _id: user._id,
         username: user.username,
         role: user.role,
-        token: generateToken(user._id)
+        token: generateToken(user)
       });
     } else {
       res.status(400).json({ message: 'Datos de usuario inválidos' });
     }
   } catch (error) {
+    console.error('❌ Error en /api/auth/register:', error.message);
     res.status(500).json({ message: 'Error interno al registrar el usuario' });
   }
 });
@@ -190,8 +192,8 @@ router.put('/users/:id', protect, authorize('admin'), async (req, res) => {
     }
 
     if (password !== undefined && String(password).trim() !== '') {
-      if (String(password).length < 6) {
-        return res.status(400).json({ message: 'La nueva contraseña debe tener al menos 6 caracteres' });
+      if (String(password).length < 8) {
+        return res.status(400).json({ message: 'La nueva contraseña debe tener al menos 8 caracteres' });
       }
       userToUpdate.password = String(password);
     }

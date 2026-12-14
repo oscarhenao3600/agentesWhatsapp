@@ -237,8 +237,9 @@ ${urlsSummary}
   `;
 
 
-  // Garantizar al menos 700 tokens de techo técnico para que bloques <RESERVATION_JSON> / <SEND_DOCUMENT_JSON> o listas de planes nunca se corten a la mitad
-  const maxTokens = Math.max(aiConfig?.maxOutputTokens || 500, 700);
+  // Garantizar rango seguro de tokens de salida (mín 700 para no cortar bloques JSON, máx 2048 para proteger cuota)
+  const requestedMax = Number(aiConfig?.maxOutputTokens) || 500;
+  const maxTokens = Math.min(Math.max(requestedMax, 700), 2048);
 
   try {
     if (provider === 'gemini') {
@@ -286,23 +287,18 @@ const callGemini = async (apiKey, modelName, systemInstruction, userMessage, his
 
   for (const targetModel of uniqueModels) {
     const executeChat = async () => {
-      const model = genAI.getGenerativeModel({ model: targetModel });
+      // Usar el parámetro nativo systemInstruction de Gemini para separar estrictamente
+      // las instrucciones del sistema de la entrada no confiable del cliente (mitiga Prompt Injection)
+      const model = genAI.getGenerativeModel({
+        model: targetModel,
+        systemInstruction: systemInstruction
+      });
 
       const chat = model.startChat({
-        history: [
-          {
-            role: "user",
-            parts: [{ text: systemInstruction }],
-          },
-          {
-            role: "model",
-            parts: [{ text: "Entendido. Atenderé al cliente de forma breve, concisa y directa según tus instrucciones." }],
-          },
-          ...history.map(msg => ({
-            role: msg.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: msg.content }]
-          }))
-        ],
+        history: history.map(msg => ({
+          role: msg.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: String(msg.content || '') }]
+        })),
         generationConfig: {
           temperature: temperature,
           maxOutputTokens: maxTokens,

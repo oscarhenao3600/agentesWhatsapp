@@ -18,8 +18,59 @@ const sanitizeKnowledgeSources = (sources = []) => {
   });
 };
 
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB máximo por archivo (protege RAM y microSD)
+const MAX_SOURCES_PER_BRANCH = 25;
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.txt', '.csv', '.md']);
+
+const maskSecretPreview = (secret) => {
+  if (!secret || typeof secret !== 'string') return '';
+  const clean = secret.trim();
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+};
+
+const sanitizeBranchForResponse = (branchDoc) => {
+  if (!branchDoc) return null;
+  const obj = branchDoc.toObject ? branchDoc.toObject() : { ...branchDoc };
+  const hasAccessToken = Boolean(obj.accessToken && String(obj.accessToken).trim().length > 0);
+  obj.hasAccessToken = hasAccessToken;
+  delete obj.accessToken;
+  return obj;
+};
+
+const sanitizeAIConfigForResponse = (aiConfigDoc) => {
+  if (!aiConfigDoc) return null;
+  const obj = aiConfigDoc.toJSON ? aiConfigDoc.toJSON() : { ...aiConfigDoc };
+  const rawApiKey = typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '';
+  const rawGoogleCreds = typeof obj.googleCredentialsJson === 'string' ? obj.googleCredentialsJson.trim() : '';
+
+  obj.hasApiKey = rawApiKey.length >= 20;
+  obj.apiKeyPreview = obj.hasApiKey ? maskSecretPreview(rawApiKey) : '';
+  obj.apiKey = '';
+
+  obj.hasGoogleCredentials = rawGoogleCreds.length > 0;
+  obj.googleCredentialsJson = '';
+
+  if (Array.isArray(obj.knowledgeSources)) {
+    obj.knowledgeSources = sanitizeKnowledgeSources(obj.knowledgeSources);
+  }
+  return obj;
+};
+
+const isValidMagicBytes = (ext, buf) => {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) {
+    return ['.txt', '.csv', '.md'].includes(ext);
+  }
+  if (ext === '.pdf') return buf.subarray(0, 4).toString('ascii') === '%PDF';
+  if (ext === '.png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+  if (ext === '.jpg' || ext === '.jpeg') return buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+  if (ext === '.webp') return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  if (['.txt', '.csv', '.md'].includes(ext)) return !buf.subarray(0, 512).includes(0x00);
+  return false;
+};
+
 /**
- * Parsea peticiones multipart/form-data de forma nativa en Node.js sin dependencias externas
+ * Parsea peticiones multipart/form-data de forma nativa en Node.js con límite estricto de memoria
  */
 const parseMultipartFile = (req) => {
   return new Promise((resolve, reject) => {
@@ -30,8 +81,22 @@ const parseMultipartFile = (req) => {
     }
     const boundary = `--${boundaryMatch[1] || boundaryMatch[2]}`;
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_UPLOAD_BYTES + 1024 * 1024) {
+        aborted = true;
+        const sizeErr = new Error('El archivo excede el tamaño máximo permitido de 10 MB.');
+        sizeErr.statusCode = 413;
+        return reject(sizeErr);
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => {
+      if (aborted) return;
       try {
         const buffer = Buffer.concat(chunks);
         const boundaryBuf = Buffer.from(boundary);
@@ -45,7 +110,7 @@ const parseMultipartFile = (req) => {
             const headerStr = part.subarray(0, headerEnd).toString('utf-8');
             const fnMatch = headerStr.match(/filename="([^"]+)"/i);
             if (fnMatch && fnMatch[1]) {
-              const fileName = fnMatch[1];
+              const fileName = path.basename(fnMatch[1]);
               const ctMatch = headerStr.match(/Content-Type:\s*([^\r\n]+)/i);
               const mimeType = ctMatch ? ctMatch[1].trim() : 'application/pdf';
               let bodyBuf = part.subarray(headerEnd + 4);
@@ -113,7 +178,10 @@ exports.createBranch = async (req, res) => {
 
     await aiConfig.save();
 
-    res.status(201).json({ branch, aiConfig });
+    res.status(201).json({
+      branch: sanitizeBranchForResponse(branch),
+      aiConfig: sanitizeAIConfigForResponse(aiConfig)
+    });
   } catch (error) {
     res.status(400).json({ message: error.message });
   }
@@ -127,9 +195,9 @@ exports.getBusinessBranches = async (req, res) => {
     }
 
     const branches = await Branch.find({ business: req.params.businessId });
-    res.json(branches);
+    res.json(branches.map(sanitizeBranchForResponse));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: 'Error al consultar las sucursales' });
   }
 };
 
@@ -142,14 +210,13 @@ exports.getBranchDetails = async (req, res) => {
 
     const branch = await Branch.findById(req.params.id);
     const aiConfig = await BranchAIConfig.findOne({ branch: req.params.id });
-    const aiConfigObj = aiConfig ? aiConfig.toJSON() : null;
-    if (aiConfigObj && Array.isArray(aiConfigObj.knowledgeSources)) {
-      aiConfigObj.knowledgeSources = sanitizeKnowledgeSources(aiConfigObj.knowledgeSources);
-    }
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.json({ branch, aiConfig: aiConfigObj });
+    res.json({
+      branch: sanitizeBranchForResponse(branch),
+      aiConfig: sanitizeAIConfigForResponse(aiConfig)
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({ message: 'Error al obtener los detalles de la sucursal' });
   }
 };
 
@@ -189,15 +256,51 @@ exports.updateBranchAI = async (req, res) => {
     for (const key of ALLOWED_AI_CONFIG_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(req.body, key) && req.body[key] !== undefined) {
         let val = req.body[key];
-        if (key === 'apiKey' && typeof val === 'string' && val.trim().length > 0 && val.trim().length < 20) {
-          val = ''; // Ignorar contraseñas cortas autocompletadas por el navegador
+
+        // No sobreescribir secretos almacenados si el frontend envía string vacío (porque las respuestas ya no exponen secretos en claro)
+        if (key === 'apiKey') {
+          if (req.body.clearApiKey === true) {
+            updateFields.apiKey = '';
+            continue;
+          }
+          if (typeof val !== 'string' || val.trim().length < 20) {
+            continue;
+          }
+          val = !isEncrypted(val) ? encrypt(val.trim()) : val.trim();
         }
-        if ((key === 'apiKey' || key === 'googleCredentialsJson') && val && typeof val === 'string' && !isEncrypted(val)) {
-          val = encrypt(val);
+
+        if (key === 'googleCredentialsJson') {
+          if (req.body.clearGoogleCredentials === true) {
+            updateFields.googleCredentialsJson = '';
+            continue;
+          }
+          if (typeof val !== 'string' || !val.trim()) {
+            continue;
+          }
+          val = !isEncrypted(val) ? encrypt(val.trim()) : val.trim();
         }
-        if (key === 'basePrompt' && (!val || !String(val).trim())) {
-          continue; // Evitar sobreescribir el prompt base con vacío en guardados parciales
+
+        if (key === 'basePrompt') {
+          if (!val || !String(val).trim()) continue;
+          val = String(val).slice(0, 25000);
         }
+
+        if (key === 'menuContent' && typeof val === 'string') {
+          val = val.slice(0, 30000);
+        }
+
+        if (key === 'temperature') {
+          const numTemp = Number(val);
+          if (!Number.isFinite(numTemp)) continue;
+          val = Math.max(0, Math.min(1.5, numTemp));
+        }
+
+        if (key === 'maxOutputTokens') {
+          const numTokens = Number(val);
+          if (!Number.isFinite(numTokens)) continue;
+          val = Math.max(150, Math.min(2048, Math.round(numTokens)));
+        }
+
         updateFields[key] = val;
       }
     }
@@ -215,12 +318,8 @@ exports.updateBranchAI = async (req, res) => {
       await Branch.findByIdAndUpdate(req.params.id, { gatewayType: req.body.gatewayType });
     }
 
-    const aiConfigObj = aiConfig.toJSON();
-    if (Array.isArray(aiConfigObj.knowledgeSources)) {
-      aiConfigObj.knowledgeSources = sanitizeKnowledgeSources(aiConfigObj.knowledgeSources);
-    }
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.json(aiConfigObj);
+    res.json(sanitizeAIConfigForResponse(aiConfig));
   } catch (error) {
     res.status(400).json({ message: error.message });
   }
@@ -294,7 +393,7 @@ exports.getAllBranches = async (req, res) => {
       query = { business: { $in: businessIds } };
     }
     const branches = await Branch.find(query).populate('business', 'name');
-    res.json(branches);
+    res.json(branches.map(sanitizeBranchForResponse));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -405,15 +504,48 @@ exports.uploadKnowledgeFile = async (req, res) => {
       });
     }
 
-    const branchFolder = path.join(knowledgeFilesRoot, branchId.toString());
+    if (fileBuffer.length === 0 || fileBuffer.length > MAX_UPLOAD_BYTES) {
+      return res.status(413).json({
+        message: 'El archivo debe tener un tamaño válido de máximo 10 MB.'
+      });
+    }
+
+    const cleanOriginalName = path.basename(String(fileName).trim());
+    const fileExt = path.extname(cleanOriginalName).toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTENSIONS.has(fileExt)) {
+      return res.status(400).json({
+        message: 'Tipo de archivo no permitido. Solo se aceptan PDF, imágenes (JPG, PNG, WEBP) y texto (TXT, CSV, MD).'
+      });
+    }
+
+    if (!isValidMagicBytes(fileExt, fileBuffer)) {
+      return res.status(400).json({
+        message: 'El contenido del archivo no coincide con su extensión declarada.'
+      });
+    }
+
+    const existingConfig = await BranchAIConfig.findOne({ branch: branchId }).select('knowledgeSources');
+    if (existingConfig && Array.isArray(existingConfig.knowledgeSources) && existingConfig.knowledgeSources.length >= MAX_SOURCES_PER_BRANCH) {
+      return res.status(400).json({
+        message: `Has alcanzado el límite máximo de ${MAX_SOURCES_PER_BRANCH} documentos/enlaces por sucursal.`
+      });
+    }
+
+    const branchFolder = path.resolve(knowledgeFilesRoot, branchId.toString());
+    if (!branchFolder.startsWith(path.resolve(knowledgeFilesRoot) + path.sep)) {
+      return res.status(400).json({ message: 'Identificador de sucursal inválido.' });
+    }
     if (!fs.existsSync(branchFolder)) {
       fs.mkdirSync(branchFolder, { recursive: true });
     }
 
-    const safeFileName = fileName.replace(/[^a-zA-Z0-9._\-\u00C0-\u017F ]/g, '_');
+    const safeFileName = cleanOriginalName.replace(/[^a-zA-Z0-9._\-\u00C0-\u017F ]/g, '_');
     const sourceId = `doc-${Date.now()}`;
     const storedFileName = `${sourceId}_${safeFileName}`;
-    const fullFilePath = path.join(branchFolder, storedFileName);
+    const fullFilePath = path.resolve(branchFolder, storedFileName);
+    if (!fullFilePath.startsWith(branchFolder + path.sep)) {
+      return res.status(400).json({ message: 'Nombre de archivo inválido.' });
+    }
 
     fs.writeFileSync(fullFilePath, fileBuffer);
 
@@ -501,7 +633,8 @@ exports.uploadKnowledgeFile = async (req, res) => {
     res.status(201).json(responseItem);
   } catch (error) {
     console.error('[KnowledgeUpload] Error guardando documento:', error);
-    res.status(500).json({ message: error.message });
+    const status = error.statusCode || 500;
+    res.status(status).json({ message: status === 413 ? error.message : 'Error al guardar el documento' });
   }
 };
 
@@ -519,6 +652,16 @@ exports.addKnowledgeUrl = async (req, res) => {
     const { url, alias } = req.body || {};
     if (!url || !url.trim()) {
       return res.status(400).json({ message: 'La URL es obligatoria' });
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url.trim());
+    } catch {
+      return res.status(400).json({ message: 'La URL proporcionada no tiene un formato válido.' });
+    }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      return res.status(400).json({ message: 'Solo se permiten enlaces con protocolo http:// o https://.' });
     }
 
     let aiConfig = await BranchAIConfig.findOne({ branch: branchId });

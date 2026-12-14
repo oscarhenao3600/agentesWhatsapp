@@ -2,11 +2,33 @@ const path = require('path');
 const mongoose = require('mongoose');
 const User = require('./models/User');
 
+const WEAK_ADMIN_PASSWORDS = new Set([
+  'oscar3600',
+  'cambia_esta_clave_por_una_segura',
+  'admin123',
+  '123456',
+  '12345678',
+  'password'
+]);
+
 const ensureAdminUser = async ({ resetPassword = false } = {}) => {
   const adminUsername = (process.env.ADMIN_USERNAME || 'oscarhenao').trim();
-  const adminPassword = (process.env.ADMIN_PASSWORD || 'oscar3600').trim();
+  const adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  const isProd = process.env.NODE_ENV === 'production';
 
   const existingAdmin = await User.findOne({ username: adminUsername });
+
+  if (!adminPassword || adminPassword.length < 10 || WEAK_ADMIN_PASSWORDS.has(adminPassword.toLowerCase())) {
+    if (existingAdmin) {
+      console.warn(`⚠️ [SEGURIDAD] ADMIN_PASSWORD en .env está vacía, es débil o usa un valor por defecto. Se conserva la contraseña actual en BD para '${adminUsername}'. Configura una contraseña fuerte (>=12 caracteres) en .env.`);
+      return existingAdmin;
+    }
+    if (isProd) {
+      throw new Error(`SEGURIDAD CRÍTICA: Debes configurar ADMIN_PASSWORD (>=10 caracteres seguros) en .env para crear el administrador inicial '${adminUsername}'.`);
+    }
+    console.warn(`⚠️ [SEGURIDAD] ADMIN_PASSWORD no configurada o insegura en desarrollo. Configura ADMIN_PASSWORD en .env para crear '${adminUsername}'.`);
+    return null;
+  }
 
   if (existingAdmin) {
     let updated = false;

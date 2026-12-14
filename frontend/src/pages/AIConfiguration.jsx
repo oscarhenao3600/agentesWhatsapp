@@ -120,8 +120,12 @@ const ProviderConnectionCard = ({ config, setConfig }) => (
             autoComplete="new-password"
             className="input-field" 
             style={{ paddingLeft: '35px' }}
-            placeholder="Dejar vacío para usar clave por defecto..."
-            value={config.apiKey}
+            placeholder={
+              config.hasApiKey
+                ? `Clave guardada (${config.apiKeyPreview || '••••••••'}) — déjalo vacío para mantenerla`
+                : 'Dejar vacío para usar clave por defecto...'
+            }
+            value={config.apiKey || ''}
             onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
           />
         </div>
@@ -552,10 +556,13 @@ const CalendarSyncSettings = ({ config, setConfig, branchId, token }) => {
         : {
             calendarSyncEnabled: config.calendarSyncEnabled ?? true,
             googleCalendarId: config.googleCalendarId || 'primary',
-            googleCredentialsJson: config.googleCredentialsJson || '',
+            ...(config.googleCredentialsJson?.trim() ? { googleCredentialsJson: config.googleCredentialsJson } : {}),
             googleServiceAccountEmail: config.googleServiceAccountEmail || detectedEmail || ''
           };
-      await axios.put(`/api/branch/${branchId}/ai-config`, payload, authConfig);
+      const { data: updatedCfg } = await axios.put(`/api/branch/${branchId}/ai-config`, payload, authConfig);
+      if (updatedCfg?.hasGoogleCredentials) {
+        setConfig(prev => ({ ...prev, hasGoogleCredentials: true }));
+      }
       setCalSavedMsg('Guardado en la sucursal ✓');
       setTimeout(() => setCalSavedMsg(''), 3500);
     } catch (err) {
@@ -610,7 +617,7 @@ const CalendarSyncSettings = ({ config, setConfig, branchId, token }) => {
 
   const handleTestCalendarConnection = async () => {
     if (submitting) return;
-    if (!config.googleCredentialsJson?.trim()) {
+    if (!config.googleCredentialsJson?.trim() && !config.hasGoogleCredentials) {
       alert('Debes ingresar o cargar el archivo JSON de credenciales de Google antes de probar.');
       return;
     }
@@ -622,7 +629,7 @@ const CalendarSyncSettings = ({ config, setConfig, branchId, token }) => {
       const authConfig = { headers: { Authorization: `Bearer ${token}` } };
       const { data } = await axios.post(`/api/branch/${branchId}/calendar/test`, {
         googleCalendarId: config.googleCalendarId || 'primary',
-        googleCredentialsJson: config.googleCredentialsJson
+        ...(config.googleCredentialsJson?.trim() ? { googleCredentialsJson: config.googleCredentialsJson } : {})
       }, authConfig);
 
       if (currentReqId === testReqIdRef.current) {
@@ -725,7 +732,11 @@ const CalendarSyncSettings = ({ config, setConfig, branchId, token }) => {
           id="ai-google-credentials-json"
           className="input-field" 
           style={{ height: '90px', fontFamily: 'monospace', fontSize: '12px', resize: 'vertical' }}
-          placeholder='{"type": "service_account", "project_id": "...", "private_key": "...", "client_email": "..."}'
+          placeholder={
+            config.hasGoogleCredentials
+              ? `Credenciales cifradas guardadas (${config.googleServiceAccountEmail || 'Service Account'}). Pega o sube un nuevo JSON solo si deseas reemplazarlas.`
+              : '{"type": "service_account", "project_id": "...", "private_key": "...", "client_email": "..."}'
+          }
           value={config.googleCredentialsJson || ''}
           onChange={(e) => {
             const val = e.target.value;

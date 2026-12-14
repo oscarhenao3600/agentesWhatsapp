@@ -54,16 +54,19 @@ services:
     environment:
       - PORT=${BACKEND_PORT:-4050}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongodb:27017/agentes_whatsapp}
-      - JWT_SECRET=${JWT_SECRET:-tu_secreto_super_seguro_123}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-24h}
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://agenteswa.win}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-oscarhenao}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
-      - ALLOW_PUBLIC_REGISTER=${ALLOW_PUBLIC_REGISTER:-true}
+      - ALLOW_PUBLIC_REGISTER=${ALLOW_PUBLIC_REGISTER:-false}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - NODE_ENV=${NODE_ENV:-production}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - WHATSAPP_TOKEN=${WHATSAPP_TOKEN}
       - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID}
       - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN}
+      - META_APP_SECRET=${META_APP_SECRET}
       - ADMIN_ALERT_PHONE=${ADMIN_ALERT_PHONE:-573113414361}
       - DEFAULT_GATEWAY_TYPE=baileys
       - ALLOW_CHROMIUM=false
@@ -100,8 +103,10 @@ services:
     build:
       context: ./frontend
     container_name: agentes_whatsapp_frontend
+    # SEGURIDAD: Enlazado a 127.0.0.1 por defecto porque cloudflared corre en el mismo host (Raspberry Pi).
+    # Asi se impide cualquier acceso directo por LAN o router que evada Cloudflare WAF/Tunnel.
     ports:
-      - "${FRONTEND_BIND_IP:-0.0.0.0}:${FRONTEND_PORT:-8090}:80"
+      - "${FRONTEND_BIND_IP:-127.0.0.1}:${FRONTEND_PORT:-8090}:80"
     depends_on:
       - backend
     networks:

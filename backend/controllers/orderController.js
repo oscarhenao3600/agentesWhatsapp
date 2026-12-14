@@ -72,12 +72,26 @@ exports.updateOrderStatus = async (req, res) => {
       return res.status(403).json({ message: 'No tienes permisos para modificar este pedido' });
     }
 
+    const ALLOWED_STATUSES = ['pending', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled'];
     const { status } = req.body;
+    if (!ALLOWED_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Estado de pedido inválido' });
+    }
+
+    // Integridad financiera: impedir que clientes cancelen pedidos ya entregados o con comisión pagada
+    if (req.user.role !== 'admin' && status === 'cancelled') {
+      if (existingOrder.status === 'delivered' || existingOrder.commissionStatus === 'paid') {
+        return res.status(403).json({
+          message: 'No es posible cancelar un pedido que ya fue entregado o liquidado. Contacta al administrador.'
+        });
+      }
+    }
+
     existingOrder.status = status;
     const order = await existingOrder.save();
     res.json(order);
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    res.status(400).json({ message: 'Error al actualizar el estado del pedido' });
   }
 };
 

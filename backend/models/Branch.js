@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { encrypt, decrypt, isEncrypted } = require('../utils/encryption');
 
 const branchSchema = new mongoose.Schema({
   business: {
@@ -30,7 +31,16 @@ const branchSchema = new mongoose.Schema({
   },
   accessToken: {
     type: String,
-    default: ''
+    default: '',
+    set: function(value) {
+      if (value && typeof value === 'string' && !isEncrypted(value)) {
+        return encrypt(value);
+      }
+      return value;
+    },
+    get: function(value) {
+      return decrypt(value);
+    }
   },
   gatewayType: {
     type: String,

@@ -6,6 +6,7 @@
 # ===================================================================
 
 set -e
+umask 077
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
@@ -28,6 +29,7 @@ fi
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/agentes_whatsapp}"
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 
 TIMESTAMP=$(date +"%Y-%m-%d_%H%M%S")
 TEMP_BACKUP_DIR="/tmp/agentes_whatsapp_backup_${TIMESTAMP}"
@@ -66,6 +68,7 @@ fi
 # 5. Comprimir todo el respaldo
 ARCHIVE_NAME="agentes_whatsapp_backup_${TIMESTAMP}.tar.gz"
 tar -czf "$BACKUP_DIR/$ARCHIVE_NAME" -C "$TEMP_BACKUP_DIR" .
+chmod 600 "$BACKUP_DIR/$ARCHIVE_NAME" 2>/dev/null || true
 rm -rf "$TEMP_BACKUP_DIR"
 
 BACKUP_SIZE=$(du -h "$BACKUP_DIR/$ARCHIVE_NAME" | cut -f1)

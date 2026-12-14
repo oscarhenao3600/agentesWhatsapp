@@ -21,18 +21,25 @@ const userSchema = new mongoose.Schema({
   active: {
     type: Boolean,
     default: true
+  },
+  tokenVersion: {
+    type: Number,
+    default: 0
   }
 }, {
   timestamps: true
 });
 
-// Encriptar contraseña antes de guardar
+// Encriptar contraseña antes de guardar e invalidar sesiones JWT previas si cambió
 userSchema.pre('save', async function() {
   if (!this.isModified('password')) {
     return;
   }
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
+  if (!this.isNew) {
+    this.tokenVersion = (this.tokenVersion || 0) + 1;
+  }
 });
 
 // Método para comparar contraseñas

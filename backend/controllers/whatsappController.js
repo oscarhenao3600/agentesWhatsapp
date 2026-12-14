@@ -30,12 +30,47 @@ const normalizeText = (text) => {
 
 /**
  * Compara dos números de teléfono teniendo en cuenta posibles prefijos de país (ej: +57 o 57)
+ * Requiere al menos 7 dígitos en ambos números para evitar falsos positivos por endsWith.
  */
 const isPhoneMatch = (phoneA, phoneB) => {
   const a = normalizePhone(phoneA);
   const b = normalizePhone(phoneB);
-  if (!a || !b) return false;
+  if (!a || !b || a.length < 7 || b.length < 7) return false;
   return a === b || a.endsWith(b) || b.endsWith(a);
+};
+
+// Control anti-spam por remitente de WhatsApp (protege cuota de IA y evita baneo en Baileys)
+const senderRateMap = new Map();
+const adminAlertRateMap = new Map();
+const SENDER_WINDOW_MS = 60 * 1000;
+const SENDER_MAX_MSGS = 18;
+const ADMIN_ALERT_WINDOW_MS = 10 * 60 * 1000;
+const ADMIN_ALERT_MAX_PER_CHAT = 3;
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of senderRateMap.entries()) {
+    if (now > v.resetTime) senderRateMap.delete(k);
+  }
+  for (const [k, v] of adminAlertRateMap.entries()) {
+    if (now > v.resetTime) adminAlertRateMap.delete(k);
+  }
+}, 5 * 60 * 1000).unref();
+
+const checkWindowLimit = (map, key, max, windowMs, maxMapEntries = 3000) => {
+  const now = Date.now();
+  let rec = map.get(key);
+  if (!rec || now > rec.resetTime) {
+    if (map.size >= maxMapEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest) map.delete(oldest);
+    }
+    rec = { count: 1, resetTime: now + windowMs };
+    map.set(key, rec);
+    return true;
+  }
+  rec.count += 1;
+  return rec.count <= max;
 };
 
 /**
@@ -445,6 +480,8 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
     aiConfig = await BranchAIConfig.findOne({ branch: branch._id });
 
     // 2.5. INTERCEPTOR DE RESPUESTAS DEL ADMINISTRADOR DE LA SUCURSAL (#ID <respuesta>)
+    // SEGURIDAD CRÍTICA: Solo aceptar comandos de retransmisión #ID si el remitente es
+    // estrictamente el número configurado como administrador de la sucursal.
     const branchAdminPhone = getBranchAdminPhone(branch, aiConfig);
     const isFromBranchAdmin = Boolean(
       branchAdminPhone &&
@@ -452,8 +489,10 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
        (extraPhone && isPhoneMatch(extraPhone, branchAdminPhone)))
     );
 
-    const adminReplyCmd = parseAdminReplyCommand(messageText, quotedText, isFromBranchAdmin);
-    if (adminReplyCmd && adminReplyCmd.shortId && adminReplyCmd.answer) {
+    const adminReplyCmd = isFromBranchAdmin
+      ? parseAdminReplyCommand(messageText, quotedText, true)
+      : null;
+    if (isFromBranchAdmin && adminReplyCmd && adminReplyCmd.shortId && adminReplyCmd.answer) {
       const targetCode = adminReplyCmd.shortId.toUpperCase();
       let targetConversation = await Conversation.findOne({
         branch: branch._id,
@@ -510,6 +549,18 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
 
         console.log(`[AdminRelay] 💬 Respuesta del administrador entregada al Chat #${targetConversation.shortId} (${targetConversation.customerNumber}): "${answerToDeliver}"`);
         return answerToDeliver;
+      }
+    }
+
+    // 2.8. Limitar longitud de mensaje y frecuencia por remitente (anti-spam / anti-drenaje de cuota IA)
+    if (messageText && messageText.length > 4000) {
+      messageText = messageText.slice(0, 4000);
+    }
+    if (!isFromBranchAdmin) {
+      const senderRateKey = `${branch._id}:${cleanFrom}`;
+      if (!checkWindowLimit(senderRateMap, senderRateKey, SENDER_MAX_MSGS, SENDER_WINDOW_MS)) {
+        console.warn(`🛡️ [RateLimit WhatsApp] Remitente ${cleanFrom} excedió ${SENDER_MAX_MSGS} msgs/min en sucursal ${branch.name}. Mensaje descartado.`);
+        return null;
       }
     }
 
@@ -884,35 +935,50 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
 
     // 8.5. Si la IA no tenía la respuesta, enviar la pregunta con el #ID al WhatsApp del administrador de la sucursal
     if (adminQueryData && adminQueryData.detected && branchAdminPhone) {
-      const questionToAsk = (adminQueryData.question || messageText).trim();
-      const adminQueryAlert = [
-        `❓ *CONSULTA DE CLIENTE - ${branch.name}*`,
-        `🆔 *ID Conversación:* #${conversation.shortId}`,
-        `👤 *Cliente:* ${conversation.customerName || contactName || 'Cliente'} (${cleanFrom})`,
-        `💬 *Pregunta:* "${questionToAsk}"`,
-        ``,
-        `📲 *Para responderle al cliente a través del bot, responde a este mensaje o envía el ID seguido de tu respuesta:*`,
-        `#${conversation.shortId} Tu respuesta aquí`
-      ].join('\n');
+      const alertKey = `${branch._id}:${cleanFrom}`;
+      if (checkWindowLimit(adminAlertRateMap, alertKey, ADMIN_ALERT_MAX_PER_CHAT, ADMIN_ALERT_WINDOW_MS)) {
+        const questionToAsk = String(adminQueryData.question || messageText).trim().slice(0, 800);
+        const adminQueryAlert = [
+          `❓ *CONSULTA DE CLIENTE - ${branch.name}*`,
+          `🆔 *ID Conversación:* #${conversation.shortId}`,
+          `👤 *Cliente:* ${conversation.customerName || contactName || 'Cliente'} (${cleanFrom})`,
+          `💬 *Pregunta:* "${questionToAsk}"`,
+          ``,
+          `📲 *Para responderle al cliente a través del bot, responde a este mensaje o envía el ID seguido de tu respuesta:*`,
+          `#${conversation.shortId} Tu respuesta aquí`
+        ].join('\n');
 
-      await sendOutboundWhatsAppMessage(branch, branchAdminPhone, adminQueryAlert);
-      console.log(`[AdminQuery] ❓ Pregunta escalada al administrador (${branchAdminPhone}) con ID #${conversation.shortId}: "${questionToAsk}"`);
+        await sendOutboundWhatsAppMessage(branch, branchAdminPhone, adminQueryAlert);
+        console.log(`[AdminQuery] ❓ Pregunta escalada al administrador (${branchAdminPhone}) con ID #${conversation.shortId}: "${questionToAsk}"`);
+      } else {
+        console.warn(`🛡️ [AdminQuery] Límite de alertas alcanzado para ${cleanFrom}; alerta suprimida para evitar spam al administrador.`);
+      }
     }
 
-    // 9. Si hay un pedido o reservación detectada, guardarla y pausar el bot según el tipo de negocio
+    // 9. Si hay un pedido o reservación detectada, validar datos (mitigación Prompt Injection), guardarla y pausar el bot
     if (orderData && orderData.detected) {
+      const rawTotal = Number(orderData.total);
+      const safeTotal = Number.isFinite(rawTotal) && rawTotal >= 0 && rawTotal <= 100000000 ? rawTotal : 0;
+      const safeItems = Array.isArray(orderData.items)
+        ? orderData.items.slice(0, 50).map(item => ({
+            name: String(item?.name || 'Producto').slice(0, 150),
+            quantity: Math.max(1, Math.min(100, Number(item?.quantity) || 1)),
+            price: Math.max(0, Math.min(100000000, Number(item?.price) || 0))
+          }))
+        : [];
+
       let commissionAmount = 0;
       if (branch.business && typeof branch.business.commission === 'number') {
-        commissionAmount = (orderData.total * branch.business.commission) / 100;
+        commissionAmount = (safeTotal * branch.business.commission) / 100;
       }
 
       const newOrder = new Order({
         branch: branch._id,
         customerPhone: cleanFrom,
         customerName: contactName || undefined,
-        items: orderData.items,
-        total: orderData.total,
-        deliveryAddress: orderData.deliveryAddress,
+        items: safeItems,
+        total: safeTotal,
+        deliveryAddress: orderData.deliveryAddress ? String(orderData.deliveryAddress).slice(0, 300) : '',
         status: 'pending',
         commissionStatus: 'pending',
         commissionAmount: commissionAmount,
@@ -952,17 +1018,29 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
         await sendOutboundWhatsAppMessage(branch, branchAdminPhone, orderAlert);
       }
     } else if (reservationData && reservationData.detected) {
+      const rawResTotal = Number(reservationData.total);
+      const safeResTotal = Number.isFinite(rawResTotal) && rawResTotal >= 0 && rawResTotal <= 100000000 ? rawResTotal : 0;
+      const safeGuests = Math.max(1, Math.min(30, Number(reservationData.guestsCount) || 1));
+      const parsedCheckIn = reservationData.checkIn ? new Date(reservationData.checkIn) : null;
+      const parsedCheckOut = reservationData.checkOut ? new Date(reservationData.checkOut) : null;
+      const validCheckIn = parsedCheckIn && !isNaN(parsedCheckIn.getTime()) ? parsedCheckIn : null;
+      const validCheckOut = parsedCheckOut && !isNaN(parsedCheckOut.getTime()) ? parsedCheckOut : null;
+
       let commissionAmount = 0;
       if (branch.business && typeof branch.business.commission === 'number') {
-        commissionAmount = ((reservationData.total || 0) * branch.business.commission) / 100;
+        commissionAmount = (safeResTotal * branch.business.commission) / 100;
       }
 
-      // Sincronizar automáticamente con Google Calendar si está activado
+      // Sincronizar automáticamente con Google Calendar si está activado y las fechas son coherentes
       let googleEvent = null;
-      if (aiConfig && aiConfig.calendarSyncEnabled) {
+      if (aiConfig && aiConfig.calendarSyncEnabled && validCheckIn) {
         try {
           const { createReservationEvent } = require('../services/googleCalendarService');
-          googleEvent = await createReservationEvent(aiConfig, reservationData, cleanFrom);
+          googleEvent = await createReservationEvent(aiConfig, {
+            ...reservationData,
+            total: safeResTotal,
+            guestsCount: safeGuests
+          }, cleanFrom);
         } catch (gcalErr) {
           console.error('[GoogleCalendar] Error creando evento en Google Calendar:', gcalErr.message);
         }
@@ -971,24 +1049,24 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
       const newReservation = new Order({
         branch: branch._id,
         customerPhone: cleanFrom,
-        customerName: reservationData.customerName || contactName || '',
-        customerOrigin: reservationData.customerOrigin || '',
+        customerName: String(reservationData.customerName || contactName || '').slice(0, 150),
+        customerOrigin: String(reservationData.customerOrigin || '').slice(0, 150),
         items: [{
-          name: `Reserva: ${reservationData.roomType || 'Habitación/Glamping'}`,
+          name: `Reserva: ${String(reservationData.roomType || 'Habitación/Glamping').slice(0, 120)}`,
           quantity: 1,
-          price: reservationData.total || 0,
-          total: reservationData.total || 0
+          price: safeResTotal,
+          total: safeResTotal
         }],
-        total: reservationData.total || 0,
+        total: safeResTotal,
         status: 'pending',
         commissionStatus: 'pending',
         commissionAmount: commissionAmount,
         orderType: 'reservation',
-        checkIn: reservationData.checkIn ? new Date(reservationData.checkIn) : null,
-        checkOut: reservationData.checkOut ? new Date(reservationData.checkOut) : null,
-        guestsCount: reservationData.guestsCount || 1,
-        roomType: reservationData.roomType || 'Habitación/Glamping',
-        notes: reservationData.notes || '',
+        checkIn: validCheckIn,
+        checkOut: validCheckOut,
+        guestsCount: safeGuests,
+        roomType: String(reservationData.roomType || 'Habitación/Glamping').slice(0, 120),
+        notes: String(reservationData.notes || '').slice(0, 500),
         googleCalendarEventId: googleEvent?.eventId,
         googleCalendarEventLink: googleEvent?.eventLink
       });

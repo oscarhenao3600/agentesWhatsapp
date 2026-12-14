@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { LogIn, Lock, User, Eye, EyeOff } from 'lucide-react';
 
 const LoginPage = () => {
@@ -39,7 +39,8 @@ const LoginPage = () => {
               <input
                 id="login-username"
                 type="text"
-                placeholder="oscarhenao"
+                placeholder="Ingresa tu usuario"
+                autoComplete="username"
                 className="input-field"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -96,9 +97,8 @@ const LoginPage = () => {
           </button>
         </form>
 
-        <div style={{ marginTop: '20px', textAlign: 'center', fontSize: '14px' }}>
-          <span style={{ color: 'var(--text-secondary)' }}>¿No tienes cuenta? </span>
-          <Link to="/register" className="gradient-text" style={{ fontWeight: '600', textDecoration: 'none' }}>Regístrate gratis</Link>
+        <div style={{ marginTop: '20px', textAlign: 'center', fontSize: '13px', color: 'var(--text-secondary)' }}>
+          Acceso exclusivo para cuentas autorizadas por el administrador.
         </div>
       </div>
     </div>

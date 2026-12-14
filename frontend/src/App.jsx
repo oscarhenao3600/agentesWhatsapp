@@ -4,7 +4,6 @@ import { Sun, Moon } from 'lucide-react';
 
 import { AuthProvider } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
-import RegisterPage from './pages/RegisterPage';
 import Dashboard from './pages/Dashboard';
 import BranchManagement from './pages/BranchManagement';
 import AIConfiguration from './pages/AIConfiguration';
@@ -66,9 +65,9 @@ function App() {
     <AuthProvider>
       <Router>
         <Routes>
-          {/* Rutas Públicas */}
+          {/* Rutas Públicas (registro público deshabilitado; solo el Admin crea cuentas desde /users) */}
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/register" element={<Navigate to="/login" replace />} />
           
           {/* Rutas Privadas con Layout */}
           <Route path="/dashboard" element={renderWithLayout(<Dashboard />)} />
