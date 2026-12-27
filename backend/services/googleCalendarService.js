@@ -309,8 +309,11 @@ const isColombianHoliday = (ymd) => {
 
 /**
  * Calcula la tarifa oficial por noche para La Font Ecolodge (Suites Noire y Blanc)
- * - Domingo a jueves (cuando el lunes siguiente NO es festivo): $550.000 COP para 2 adultos (+ $150.000 COP persona adicional, máx. 1 por suite = $700.000 COP para 3 personas)
- * - Viernes, sábado, o domingo cuando el lunes siguiente ES FESTIVO en Colombia: $750.000 COP para 2 adultos (+ $200.000 COP persona adicional, máx. 1 por suite = $950.000 COP para 3 personas)
+ * REGLA ESTRICTA DE TARIFAS Y FESTIVOS EN COLOMBIA:
+ * - Experiencia Premium Fin de Semana / Festivos ($750.000 COP para 2 adultos, + $200.000 COP persona adicional = $950.000 COP para 3 personas):
+ *   Aplica para noches de Vie–Sáb, Sáb–Dom, Dom–Lun festivo, y cualquier noche víspera de día festivo en Colombia (ej. 31 dic–1 ene Año Nuevo, 24–25 dic Navidad, Jueves/Viernes Santo, etc.).
+ * - Tarifa Estándar ($550.000 COP para 2 adultos, + $150.000 COP persona adicional = $700.000 COP para 3 personas):
+ *   Aplica para todos los demás días (Dom–Lun NO festivo, Lun–Mar, Mar–Mié, Mié–Jue, Jue–Vie cuando el día siguiente NO es festivo en Colombia).
  */
 const getNoireBlancNightRateInfo = (ymd) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return null;
@@ -318,21 +321,25 @@ const getNoireBlancNightRateInfo = (ymd) => {
   const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
   const dow = dt.getUTCDay(); // 0=Dom, 1=Lun, 2=Mar, 3=Mie, 4=Jue, 5=Vie, 6=Sab
   const nextDayYmd = addDaysToDateStr(ymd, 1);
-  const isNextMondayHoliday = dow === 0 && isColombianHoliday(nextDayYmd);
-  const isPremiumNight = dow === 5 || dow === 6 || isNextMondayHoliday;
+  const isNextDayHoliday = isColombianHoliday(nextDayYmd);
+  const isNextMondayHoliday = dow === 0 && isNextDayHoliday;
+  const isPremiumNight = dow === 5 || dow === 6 || isNextDayHoliday;
 
   if (isPremiumNight) {
-    const reason = dow === 5 ? 'Noche de Viernes' : dow === 6 ? 'Noche de Sábado' : 'Noche de Domingo con Lunes Festivo';
+    let reason = 'Noche víspera de festivo en Colombia';
+    if (dow === 5) reason = 'Noche de Viernes (Vie–Sáb)';
+    else if (dow === 6) reason = 'Noche de Sábado (Sáb–Dom)';
+    else if (isNextMondayHoliday) reason = 'Noche de Domingo con Lunes Festivo (Dom–Lun festivo)';
     return {
       priceCop: 750000,
       extraPersonCop: 200000,
       totalThreeGuestsCop: 950000,
       formattedPrice: '$750.000 COP',
       formattedExtraPerson: '$200.000 COP',
-      planName: 'tarifa de Experiencia Premium',
+      planName: 'tarifa de Experiencia Premium Fin de Semana',
       reason,
       checkOutInfo: 'Check-out estándar 12:00 m. | Incluye late check-out exclusivo Experiencia Premium hasta la 1:30 p. m.',
-      summaryText: `💰 TARIFA OFICIAL DE ESTA NOCHE (2 adultos): a un valor de $750.000 COP por suite (${reason} - tarifa de Experiencia Premium para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.)`
+      summaryText: `💰 TARIFA OFICIAL DE ESTA NOCHE (2 adultos): a un valor de $750.000 COP por suite (${reason} - tarifa de Experiencia Premium Fin de Semana para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.)`
     };
   }
 
@@ -342,8 +349,8 @@ const getNoireBlancNightRateInfo = (ymd) => {
     totalThreeGuestsCop: 700000,
     formattedPrice: '$550.000 COP',
     formattedExtraPerson: '$150.000 COP',
-    planName: 'tarifa Estándar (Domingo a Jueves)',
-    reason: 'Noche entre domingo y jueves (sin lunes festivo)',
+    planName: 'tarifa Estándar',
+    reason: 'Noche entre domingo y jueves (día siguiente NO festivo en Colombia)',
     checkOutInfo: 'Check-out a las 12:00 m.',
     summaryText: `💰 TARIFA OFICIAL DE ESTA NOCHE (2 adultos): a un valor de $550.000 COP por suite (tarifa Estándar para 2 adultos con desayuno incluido y check-out a las 12:00 m.)`
   };
@@ -1008,9 +1015,9 @@ const formatCalendarAvailabilityForPrompt = (busyEvents = [], { userMessage = ''
     lines.push(`🏨 UNIDADES Y CAPACIDAD DEL ALOJAMIENTO: Este hotel cuenta ÚNICAMENTE con 2 suites en total: Suite Noire y Suite Blanc.`);
     lines.push(`⚠️ REGLA DE OCUPACIÓN POR NOCHE: Cada fecha listada corresponde a la NOCHE de hospedaje (Check-in a las 3:00 PM de ese día y Check-out a las 12:00 PM del día siguiente; o late check-out hasta la 1:30 p. m. en noches de Experiencia Premium). Si para una noche tanto Noire como Blanc aparecen OCUPADAS, significa que NO HAY NINGUNA SUITE DISPONIBLE para esa noche.`);
     lines.push(`💵 REGLA INQUEBRANTABLE DE TARIFAS OFICIALES (POR NOCHE Y POR SUITE):`);
-    lines.push(`  1. Tarifa Mínima / Estándar (Domingo a Jueves, cuando el lunes siguiente NO es festivo): a un valor de $550.000 COP por noche para 2 adultos (check-out 12:00 m.).`);
-    lines.push(`  2. Tarifa de Experiencia Premium (Viernes, Sábado, y Domingo cuando el lunes siguiente ES FESTIVO en Colombia): a un valor de $750.000 COP por noche para 2 adultos (tarifa de Experiencia Premium con desayuno y late check-out hasta la 1:30 p. m.).`);
-    lines.push(`  3. REGLA ESTRICTA SOBRE PERSONA ADICIONAL (NO MENCIONAR ESPONTÁNEAMENTE): Está PROHIBIDO ofrecer o mencionar la capacidad o el costo de persona adicional por iniciativa propia. Cotiza siempre para 2 adultos. ÚNICAMENTE si el cliente pregunta expresamente por una 3ra persona o persona adicional, infórmale que se permite máximo 1 persona adicional por suite con un valor de $150.000 COP por noche (de domingo a jueves sin lunes festivo) o $200.000 COP por noche (viernes, sábado o domingo con lunes festivo).`);
+    lines.push(`  1. Tarifa Mínima / Estándar ($550.000 COP por noche para 2 adultos, check-out 12:00 m.): aplica para todos los demás días (Dom–Lun NO festivo, Lun–Mar, Mar–Mié, Mié–Jue, Jue–Vie cuando el día siguiente NO es festivo en Colombia).`);
+    lines.push(`  2. Tarifa de Experiencia Premium Fin de Semana y Festivos ($750.000 COP por noche para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.): aplica ESTRICTAMENTE para noches de Vie–Sáb, Sáb–Dom, Dom–Lun festivo y cualquier noche víspera de día festivo en Colombia (como 31 dic–1 ene Año Nuevo, 24–25 dic Navidad, Jueves/Viernes Santo, 7–8 dic, etc.).`);
+    lines.push(`  3. REGLA ESTRICTA SOBRE PERSONA ADICIONAL (NO MENCIONAR ESPONTÁNEAMENTE): Está PROHIBIDO ofrecer o mencionar la capacidad o el costo de persona adicional por iniciativa propia. Cotiza siempre para 2 adultos. ÚNICAMENTE si el cliente pregunta expresamente por una 3ra persona o persona adicional, infórmale que se permite máximo 1 persona adicional por suite con un valor de $150.000 COP por noche (en noches de tarifa Estándar de $550.000) o $200.000 COP por noche (en noches de Experiencia Premium Fin de Semana / Festivos de $750.000).`);
     lines.push(`  4. REGLA ESTRICTA SOBRE RESTAURANTE, ALMUERZOS/CENAS Y MINIBAR: El archivo "La_Font_Ecolodge_Menu_Habitacion.pdf" NO es un menú de almuerzos ni cenas, es únicamente el MINIBAR de la suite. Cuando el cliente pregunte por almorzar, cenar o restaurante, infórmale que puede pedir servicio a domicilio de nuestros restaurantes aliados (en Buenavista y Caicedonia), compártele SIEMPRE los menús de los restaurantes aliados ("CARTA MENU TERRA.pdf", "Menu Domingo.pdf" y "Shoppers caicedonia.pdf"), y respecto a la suite menciona únicamente que el minibar cuenta con Otras Bebidas (agua, Coca-Cola, Té Hatsu, Electrolit) y Snacks (café Nespresso, papas Pringles, galletas Cocosette y Cafecitas, salchicha Zenú, platanitos, papas Monterojo y mezcla de frutos secos).`);
     lines.push(`  5. CONDICIÓN DE PAGO Y MEDIOS DE PAGO PARA RESERVAR: "Para realizar la reserva, se requiere del pago total o de un anticipo mínimo del 60% del valor total de la estadía y los servicios adicionales.\n\nAceptamos pagos mediante transferencia bancaria a Bancolombia, Nequi, DaviPlata y tarjetas débito o crédito."`);
     lines.push(`  6. PROHIBICIÓN ABSOLUTA: La tarifa mínima del hotel para 2 personas es $550.000 COP. JAMÁS menciones precios de $350.000 ni ningún otro valor inventado, y NUNCA escribas el signo "$" sin el número completo al lado.`);
@@ -1272,6 +1279,7 @@ module.exports = {
   getCalendarClient,
   testCalendarConnection,
   getCalendarBusyRanges,
+  addDaysToDateStr,
   buildOccupancyByNight,
   resolvePhotoSuitePolicy,
   formatCalendarAvailabilityForPrompt,

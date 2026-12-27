@@ -39,6 +39,102 @@ const isPhoneMatch = (phoneA, phoneB) => {
   return a === b || a.endsWith(b) || b.endsWith(a);
 };
 
+/**
+ * Detecta si un mensaje entrante está escrito en inglés (incluyendo mensajes desde la web en inglés)
+ */
+const detectEnglishMessage = (text = '') => {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const norm = normalizeText(raw);
+
+  // Indicadores directos de plantilla web o frases inequívocas en inglés
+  if (/\[\s*(?:direct\s+web\s+(?:reservation|booking)|web\s+reservation)\b/i.test(norm)) return true;
+  if (/\b(?:i would like|i just generated|i just submitted|looking forward to|reservation code|booking code|check-in|check-out|availability and stays|how much is|do you have availability)\b/i.test(norm)) {
+    // Asegurar que no sea una plantilla en español que solo tiene "(Check-in)" o "(Check-out)"
+    const hasSpanishTemplateMarkers = /\b(?:hola|codigo de reserva|llegada|salida|noches|cantidad de personas|valor total estimado|quedo atento|muchas gracias|disponibilidad|estad[ií]as)\b/i.test(norm);
+    if (!hasSpanishTemplateMarkers) return true;
+  }
+
+  const englishSignals = (norm.match(/\b(hello|hi|good morning|good afternoon|good evening|please|thank you|thanks|would like|availability|reservation|booking|nights|guests|suite|price|rates|stay|information|english)\b/g) || []).length;
+  const spanishSignals = (norm.match(/\b(hola|buenos|buenas|por favor|gracias|disponibilidad|reserva|reservacion|noches|personas|precio|tarifa|estadia|informacion|quisiera|quiero|tienen|cabana)\b/g) || []).length;
+
+  return englishSignals >= 2 && englishSignals > spanishSignals;
+};
+
+/**
+ * Parsea mensajes estructurados de reserva directa generados desde la página web propia del hotel
+ * Ejemplo: "[RESERVA WEB DIRECTA · LA FONT] ... *Código de reserva:* LF-8K4P2M ..."
+ * Soporta tanto formato en español como en inglés.
+ */
+const parseDirectWebReservationMessage = (text = '') => {
+  const raw = String(text || '');
+  if (!raw.trim()) return null;
+
+  const hasWebHeader = /\[\s*(?:RESERVA\s+WEB\s+DIRECTA|DIRECT\s+WEB\s+(?:RESERVATION|BOOKING)|WEB\s+RESERVATION)[^\]]*\]/i.test(raw);
+  const hasCodeLine = /\*?\s*(?:C[oó]digo\s+de\s+reserva|Reservation\s+code|Booking\s+code)\s*:?\*?\s*([A-Z0-9-]{4,24})/i.test(raw);
+  const hasCheckInLine = /\*?\s*(?:Llegada\s*\(Check-in\)|Check-in|Arrival(?:\s*\(Check-in\))?)\s*:?\*?/i.test(raw);
+  const hasCheckOutLine = /\*?\s*(?:Salida\s*\(Check-out\)|Check-out|Departure(?:\s*\(Check-out\))?)\s*:?\*?/i.test(raw);
+
+  if (!hasWebHeader && !(hasCodeLine && hasCheckInLine && hasCheckOutLine)) {
+    return null;
+  }
+
+  const extractField = (regex) => {
+    const m = raw.match(regex);
+    return m && m[1] ? m[1].replace(/^\*+|\*+$/g, '').trim() : '';
+  };
+
+  const code = extractField(/\*?\s*(?:C[oó]digo\s+de\s+reserva|Reservation\s+code|Booking\s+code)\s*:?\*?\s*([^\n\r]+)/i);
+  const suiteRaw = extractField(/\*?\s*(?:Suite|Caba[ñn]a|Room|Accommodation)\s*:?\*?\s*([^\n\r]+)/i);
+  const checkInRaw = extractField(/\*?\s*(?:Llegada\s*\(Check-in\)|Check-in|Arrival(?:\s*\(Check-in\))?)\s*:?\*?\s*([^\n\r]+)/i);
+  const checkOutRaw = extractField(/\*?\s*(?:Salida\s*\(Check-out\)|Check-out|Departure(?:\s*\(Check-out\))?)\s*:?\*?\s*([^\n\r]+)/i);
+  const nightsRaw = extractField(/\*?\s*(?:Noches|Nights)\s*:?\*?\s*(\d+)/i);
+  const guestsRaw = extractField(/\*?\s*(?:Cantidad\s+de\s+personas|Hu[eé]spedes|Guests|Number\s+of\s+guests)\s*:?\*?\s*(\d+)/i);
+  const totalRaw = extractField(/\*?\s*(?:Valor\s+total\s+estimado|Estimated\s+total(?:\s+value)?|Total)\s*:?\*?\s*([^\n\r]+)/i);
+  const customerName = extractField(/\*?\s*(?:Nombre|Name|Guest\s+name)\s*:?\*?\s*([^\n\r]+)/i);
+  const contactPhone = extractField(/\*?\s*(?:N[uú]mero\s+de\s+contacto|Tel[eé]fono|Contact\s+number|Phone)\s*:?\*?\s*([^\n\r]+)/i);
+  const email = extractField(/\*?\s*(?:Correo(?:\s+electr[oó]nico)?|Email)\s*:?\*?\s*([^\n\r]+)/i);
+
+  // Extraer bloque de experiencias adicionales si existe
+  let experiences = '';
+  const expMatch = raw.match(/\*?\s*(?:Experiencias\s+adicionales|Additional\s+experiences)\s*:?\*?\s*([\s\S]*?)(?=\n\s*\*?\s*(?:Valor\s+total|Estimated\s+total|Total|Nombre|Name)\b|$)/i);
+  if (expMatch && expMatch[1]) {
+    experiences = expMatch[1].replace(/\s+/g, ' ').trim();
+  }
+
+  const extractYmd = (str) => {
+    const m = String(str || '').match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    return m ? m[1] : '';
+  };
+
+  const checkInYmd = extractYmd(checkInRaw);
+  const checkOutYmd = extractYmd(checkOutRaw);
+  const totalDigits = String(totalRaw || '').replace(/[^0-9]/g, '');
+  const estimatedTotal = totalDigits ? Number(totalDigits) : 0;
+
+  let suiteNormalized = suiteRaw;
+  if (/\bnoire\b/i.test(suiteRaw)) suiteNormalized = 'Suite Noire';
+  else if (/\bblanc\b/i.test(suiteRaw)) suiteNormalized = 'Suite Blanc';
+
+  return {
+    isDirectWeb: true,
+    code,
+    suite: suiteNormalized,
+    checkInRaw,
+    checkOutRaw,
+    checkInYmd,
+    checkOutYmd,
+    nights: nightsRaw ? Number(nightsRaw) : 1,
+    guestsCount: guestsRaw ? Number(guestsRaw) : 2,
+    experiences,
+    estimatedTotal,
+    customerName,
+    contactPhone,
+    email,
+    isEnglish: detectEnglishMessage(raw)
+  };
+};
+
 // Control anti-spam por remitente de WhatsApp (protege cuota de IA y evita baneo en Baileys)
 const senderRateMap = new Map();
 const adminAlertRateMap = new Map();
@@ -716,6 +812,7 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
     // 5. Preparar contexto adicional (ej: disponibilidad en tiempo real de Google Calendar y tarifas por fecha)
     let extraContext = {};
     let photoSuitePolicy = null;
+    let busyEventsForWeb = [];
     const promptCombined = `${aiConfig?.basePrompt || ''} ${aiConfig?.menuContent || ''}`;
     const isNoireBlancHotel = /\bnoire\b/i.test(promptCombined) && /\bblanc\b/i.test(promptCombined);
     if (aiConfig && (aiConfig.calendarSyncEnabled || aiConfig.businessType === 'hotel' || isNoireBlancHotel)) {
@@ -749,6 +846,7 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
           }
           busyEvents = await getCalendarBusyRanges(aiConfig, minDate, maxDate);
         }
+        busyEventsForWeb = busyEvents;
 
         photoSuitePolicy = resolvePhotoSuitePolicy(busyEvents, {
           userMessage: messageText,
@@ -769,6 +867,113 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
       } catch (calErr) {
         console.warn('[GoogleCalendar] Error consultando disponibilidad para el prompt:', calErr.message);
       }
+    }
+
+    // 5b. Detección de Reserva Web Directa (página web propia del hotel) y detección de idioma inglés
+    const webDirectReservation = parseDirectWebReservationMessage(messageText);
+    const isIncomingEnglish = detectEnglishMessage(messageText);
+    let webDirectAvailability = null;
+
+    if (webDirectReservation) {
+      try {
+        const {
+          buildOccupancyByNight,
+          addDaysToDateStr,
+          getNoireBlancNightRateInfo
+        } = require('../services/googleCalendarService');
+
+        const nightsMap = buildOccupancyByNight(busyEventsForWeb || []);
+        const stayNights = [];
+        if (webDirectReservation.checkInYmd) {
+          let cursor = webDirectReservation.checkInYmd;
+          const endYmd = webDirectReservation.checkOutYmd || addDaysToDateStr(cursor, Math.max(1, webDirectReservation.nights || 1));
+          let safety = 0;
+          while (cursor < endYmd && safety < 30) {
+            stayNights.push(cursor);
+            cursor = addDaysToDateStr(cursor, 1);
+            safety += 1;
+          }
+          if (stayNights.length === 0) stayNights.push(webDirectReservation.checkInYmd);
+        }
+
+        const wantsNoire = /\bnoire\b/i.test(webDirectReservation.suite || '');
+        const wantsBlanc = /\bblanc\b/i.test(webDirectReservation.suite || '');
+        let noireAllFree = stayNights.length > 0;
+        let blancAllFree = stayNights.length > 0;
+        let officialTotal = 0;
+
+        for (const nightYmd of stayNights) {
+          const occ = nightsMap.get(nightYmd) || new Set();
+          if (occ.has('Noire') || occ.has('General')) noireAllFree = false;
+          if (occ.has('Blanc') || occ.has('General')) blancAllFree = false;
+          const rateInfo = getNoireBlancNightRateInfo(nightYmd);
+          if (rateInfo) officialTotal += rateInfo.priceCop;
+        }
+
+        let requestedSuiteAvailable = true;
+        if (wantsNoire && !wantsBlanc) requestedSuiteAvailable = noireAllFree;
+        else if (wantsBlanc && !wantsNoire) requestedSuiteAvailable = blancAllFree;
+        else requestedSuiteAvailable = noireAllFree || blancAllFree;
+
+        const alternativeSuiteAvailable = wantsNoire ? (blancAllFree ? 'Suite Blanc' : null)
+          : wantsBlanc ? (noireAllFree ? 'Suite Noire' : null)
+          : null;
+
+        webDirectAvailability = {
+          stayNights,
+          requestedSuiteAvailable,
+          alternativeSuiteAvailable,
+          noireAllFree,
+          blancAllFree,
+          officialTotal
+        };
+
+        const langLabel = webDirectReservation.isEnglish ? 'INGLÉS (English)' : 'ESPAÑOL';
+        if (requestedSuiteAvailable) {
+          extraContext.webDirectContext = [
+            `🌐 SOLICITUD DE RESERVA WEB DIRECTA DETECTADA (SIN COMISIÓN — CANAL PROPIO DEL HOTEL):`,
+            `• Código de reserva web: ${webDirectReservation.code || 'N/A'}`,
+            `• Suite solicitada: ${webDirectReservation.suite || 'Por confirmar'}`,
+            `• Fechas: Check-in ${webDirectReservation.checkInYmd || webDirectReservation.checkInRaw} → Check-out ${webDirectReservation.checkOutYmd || webDirectReservation.checkOutRaw} (${stayNights.length} noche(s))`,
+            `• Huésped: ${webDirectReservation.customerName || contactName || 'Cliente'} | Personas: ${webDirectReservation.guestsCount}`,
+            `• ✅ VERIFICACIÓN EN CALENDARIO OFICIAL: LA SUITE SOLICITADA ESTÁ DISPONIBLE PARA ESAS FECHAS.`,
+            `• INSTRUCCIONES OBLIGATORIAS PARA ESTA RESPUESTA (Responde en ${langLabel}):`,
+            `  1. Saluda cordialmente por su nombre, reconoce su solicitud web y código de reserva (${webDirectReservation.code || 'web'}).`,
+            `  2. Confirma explícitamente que las fechas y la suite solicitada ESTÁN DISPONIBLES en nuestro calendario oficial.`,
+            `  3. Comparte de inmediato las condiciones y medios de pago oficiales: anticipo mínimo del 60 % o pago total, mediante transferencia bancaria a Bancolombia, Nequi, DaviPlata y tarjetas débito o crédito.`,
+            `  4. Indícale con calidez que a partir de este momento nuestro administrador continuará atendiéndolo(a) personalmente por este mismo chat para verificar la transferencia y finalizar todos los detalles de su reserva.`,
+            `  5. NO incluyas etiqueta <RESERVATION_JSON> ni <ADMIN_QUERY_JSON> (el sistema ya registra la reserva web directa sin comisión y pone el bot en pausa automáticamente para el administrador).`
+          ].join('\n');
+        } else {
+          extraContext.webDirectContext = [
+            `🌐 SOLICITUD DE RESERVA WEB DIRECTA DETECTADA — SUITE NO DISPONIBLE EN ESAS FECHAS:`,
+            `• Código de reserva web: ${webDirectReservation.code || 'N/A'}`,
+            `• Suite solicitada: ${webDirectReservation.suite || 'Por confirmar'}`,
+            `• Fechas: Check-in ${webDirectReservation.checkInYmd || webDirectReservation.checkInRaw} → Check-out ${webDirectReservation.checkOutYmd || webDirectReservation.checkOutRaw}`,
+            `• ❌ VERIFICACIÓN EN CALENDARIO OFICIAL: La ${webDirectReservation.suite || 'suite solicitada'} NO está disponible para esas fechas.`,
+            alternativeSuiteAvailable
+              ? `• ✅ ALTERNATIVA DISPONIBLE PARA LAS MISMAS FECHAS: La *${alternativeSuiteAvailable}* SÍ está disponible. Ofrécela en positivo de inmediato.`
+              : `• ❌ Ambas suites están ocupadas en esas fechas. Infórmale amablemente y ofrécele las fechas cercanas disponibles del calendario.`,
+            `• Responde en ${langLabel}, sin enviar aún los datos de transferencia hasta que el cliente confirme una fecha/suite disponible.`
+          ].join('\n');
+        }
+      } catch (webErr) {
+        console.warn('[WebDirect] Error verificando disponibilidad de reserva web directa:', webErr.message);
+      }
+    }
+
+    if (isIncomingEnglish) {
+      extraContext.languagePreferenceContext = [
+        `🌍 IDIOMA DETECTADO: INGLÉS (ENGLISH)`,
+        `1. Responde completamente en INGLÉS de forma cálida, natural y profesional (adaptando saludos, información, tarifas y medios de pago al inglés).`,
+        `2. Al final de tu respuesta, pregunta cordialmente EN INGLÉS en qué idioma se le facilita más continuar con su reserva y comparte esta lista clara de idiomas que comprendes:`,
+        `   • English`,
+        `   • Español (Spanish)`,
+        `   • Français (French)`,
+        `   • Português (Portuguese)`,
+        `   • Italiano (Italian)`,
+        `   • Deutsch (German)`
+      ].join('\n');
     }
 
     // 6. Llamada al motor dinámico de IA (Gemini, OpenAI, o DeepSeek) con directrices de concisión
@@ -1016,6 +1221,86 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
         ].filter(Boolean).join('\n');
 
         await sendOutboundWhatsAppMessage(branch, branchAdminPhone, orderAlert);
+      }
+    } else if (webDirectReservation && webDirectAvailability && webDirectAvailability.requestedSuiteAvailable) {
+      // Reserva Web Directa generada desde la página web propia del hotel:
+      // 1. Se registra para trazabilidad con comisión $0 (commissionStatus: 'exempt', bookingSource: 'web_direct')
+      // 2. Se marca la conversación como exenta de comisión (no se cobra comisión al hotel)
+      // 3. Se pausa el bot automáticamente para dejar el chat directamente con el administrador (verificación de transferencia)
+      const safeWebTotal = webDirectReservation.estimatedTotal || webDirectAvailability.officialTotal || 0;
+      const parsedWebIn = webDirectReservation.checkInYmd ? new Date(`${webDirectReservation.checkInYmd}T15:00:00-05:00`) : null;
+      const parsedWebOut = webDirectReservation.checkOutYmd ? new Date(`${webDirectReservation.checkOutYmd}T12:00:00-05:00`) : null;
+      const validWebIn = parsedWebIn && !isNaN(parsedWebIn.getTime()) ? parsedWebIn : null;
+      const validWebOut = parsedWebOut && !isNaN(parsedWebOut.getTime()) ? parsedWebOut : null;
+
+      const webNotesParts = [
+        '[RESERVA WEB DIRECTA - SIN COMISIÓN]',
+        webDirectReservation.code ? `Código: ${webDirectReservation.code}` : '',
+        webDirectReservation.email ? `Correo: ${webDirectReservation.email}` : '',
+        webDirectReservation.contactPhone ? `Tel: ${webDirectReservation.contactPhone}` : '',
+        webDirectReservation.experiences ? `Experiencias: ${webDirectReservation.experiences}` : ''
+      ].filter(Boolean);
+
+      const newWebOrder = new Order({
+        branch: branch._id,
+        customerPhone: cleanFrom,
+        customerName: String(webDirectReservation.customerName || contactName || '').slice(0, 150),
+        items: [{
+          name: `Reserva Web Directa: ${String(webDirectReservation.suite || 'Suite').slice(0, 110)}`,
+          quantity: 1,
+          price: safeWebTotal,
+          total: safeWebTotal
+        }],
+        total: safeWebTotal,
+        status: 'pending',
+        commissionStatus: 'exempt',
+        commissionAmount: 0,
+        bookingSource: 'web_direct',
+        webReservationCode: webDirectReservation.code || '',
+        commissionExempt: true,
+        orderType: 'reservation',
+        checkIn: validWebIn,
+        checkOut: validWebOut,
+        guestsCount: Math.max(1, Math.min(30, Number(webDirectReservation.guestsCount) || 2)),
+        roomType: String(webDirectReservation.suite || 'Suite').slice(0, 120),
+        notes: webNotesParts.join(' | ').slice(0, 500)
+      });
+      await newWebOrder.save();
+      console.log(`🌐 [Reserva Web Directa - Sin Comisión] Registrada (${newWebOrder._id}) Código: ${webDirectReservation.code || 'N/A'}`);
+
+      // Marcar conversación como exenta de comisión y pausar el bot hasta el Check-Out (mín. 24h) para entrega personal al administrador
+      const webPauseDate = computeHotelCheckOutPauseDate(webDirectReservation.checkInYmd, webDirectReservation.checkOutYmd);
+      conversation.commissionStatus = 'exempt';
+      conversation.botPausedUntil = webPauseDate;
+      conversation.pauseReason = 'web_direct_handover';
+      if (webDirectReservation.customerName && !conversation.customerName) {
+        conversation.customerName = webDirectReservation.customerName;
+      }
+      await conversation.save();
+
+      const webPauseStr = webPauseDate.toLocaleString('es-CO', { timeZone: 'America/Bogota' });
+      console.log(`⏸️ [Reserva Web Directa] Bot en pausa para ${cleanFrom} (Chat #${conversation.shortId}) hasta ${webPauseStr} para atención personal del administrador.`);
+
+      if (branchAdminPhone) {
+        const webAdminAlert = [
+          `🌐 *RESERVA WEB DIRECTA (SIN COMISIÓN) - ${branch.name}*`,
+          `🆔 *ID Conversación:* #${conversation.shortId}`,
+          webDirectReservation.code ? `🔖 *Código Web:* ${webDirectReservation.code}` : '',
+          `👤 *Huésped:* ${webDirectReservation.customerName || conversation.customerName || contactName || 'Cliente'} (${webDirectReservation.contactPhone || cleanFrom})`,
+          webDirectReservation.email ? `📧 *Correo:* ${webDirectReservation.email}` : '',
+          `🛏️ *Suite:* ${webDirectReservation.suite || 'Por definir'}`,
+          `👥 *Huéspedes:* ${webDirectReservation.guestsCount || 2}`,
+          `📅 *Check-In:* ${webDirectReservation.checkInYmd || webDirectReservation.checkInRaw || 'Por definir'}`,
+          `📅 *Check-Out:* ${webDirectReservation.checkOutYmd || webDirectReservation.checkOutRaw || 'Por definir'}`,
+          `💵 *Valor estimado:* $${safeWebTotal.toLocaleString('es-CO')} COP`,
+          webDirectReservation.experiences ? `✨ *Experiencias:* ${webDirectReservation.experiences}` : '',
+          `✅ *Disponibilidad verificada en calendario:* DISPONIBLE`,
+          `💰 *Comisión plataforma:* $0 COP (exenta por reserva web directa)`,
+          ``,
+          `⏸️ *Se enviaron los medios de pago y el bot quedó en pausa (hasta ${webPauseStr}) para que compruebes la transferencia y atiendas personalmente al cliente.*`
+        ].filter(Boolean).join('\n');
+
+        await sendOutboundWhatsAppMessage(branch, branchAdminPhone, webAdminAlert);
       }
     } else if (reservationData && reservationData.detected) {
       const rawResTotal = Number(reservationData.total);
@@ -1427,5 +1712,7 @@ module.exports = {
   isPhoneMatch,
   sendOutboundWhatsAppMessage,
   parseAdminReplyCommand,
-  computeHotelCheckOutPauseDate
+  computeHotelCheckOutPauseDate,
+  parseDirectWebReservationMessage,
+  detectEnglishMessage
 };

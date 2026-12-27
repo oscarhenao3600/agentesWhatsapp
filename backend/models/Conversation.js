@@ -21,7 +21,7 @@ const conversationSchema = new mongoose.Schema({
   },
   pauseReason: {
     type: String,
-    enum: ['none', 'reservation_active', 'order_active', 'manual'],
+    enum: ['none', 'reservation_active', 'order_active', 'web_direct_handover', 'manual'],
     default: 'none'
   },
   pendingAdminQueries: [{
@@ -59,7 +59,7 @@ const conversationSchema = new mongoose.Schema({
   },
   commissionStatus: {
     type: String,
-    enum: ['pending', 'paid'],
+    enum: ['pending', 'paid', 'exempt'],
     default: 'pending'
   }
 }, {

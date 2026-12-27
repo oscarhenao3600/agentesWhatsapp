@@ -41,12 +41,22 @@ const orderSchema = new mongoose.Schema({
   },
   commissionStatus: {
     type: String,
-    enum: ['pending', 'paid'],
+    enum: ['pending', 'paid', 'exempt'],
     default: 'pending'
   },
   commissionAmount: {
     type: Number,
     default: 0
+  },
+  bookingSource: {
+    type: String,
+    enum: ['whatsapp_bot', 'web_direct'],
+    default: 'whatsapp_bot'
+  },
+  webReservationCode: String,
+  commissionExempt: {
+    type: Boolean,
+    default: false
   },
   deliveryAddress: String,
   notes: String,

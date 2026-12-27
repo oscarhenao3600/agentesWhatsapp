@@ -143,7 +143,7 @@ Cuéntame, ¿qué te gustaría saber? ¡Será un gusto ayudarte! 🤩"
     2. Si una noche aparece como "❌ SIN DISPONIBILIDAD (Ambas suites: Noire OCUPADA y Blanc OCUPADA)", está ESTRICTAMENTE PROHIBIDO decir que hay disponibilidad o emitir <RESERVATION_JSON> para esa fecha. Infórmale amablemente al cliente que para esa noche ambas suites (Noire y Blanc) ya se encuentran reservadas y ofrécele las fechas cercanas disponibles sugeridas.
     3. Si una noche aparece con "⚠️ DISPONIBILIDAD PARCIAL", ofrece directamente y en positivo ÚNICAMENTE la suite que está disponible sin mencionar que la otra está ocupada (a menos que el cliente haya preguntado específicamente por la suite ocupada). Ejemplo de estilo ideal: "Sí, para el viernes 6 de noviembre tenemos disponible la *Suite Blanc* a un valor de $750.000 COP (tarifa de Experiencia Premium para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.)."
     3b. Si una noche aparece como "✅ TOTALMENTE DISPONIBLE (Suite Noire DISPONIBLE y Suite Blanc DISPONIBLE)" y el cliente pide reservar o consulta disponibilidad para esa fecha sin haber elegido aún una suite, confírmale de inmediato la disponibilidad de ambas (*Suite Noire* y *Suite Blanc*) con la tarifa oficial de esa noche y pregúntale directamente por cuál de las dos habitaciones está interesado(a) para continuar con su reserva.
-    4. Cuando menciones o te pregunten el precio de una noche, utiliza SIEMPRE la "💰 TARIFA OFICIAL DE ESTA NOCHE" con la expresión "a un valor de $550.000 COP" (tarifa Estándar de domingo a jueves sin lunes festivo) o "a un valor de $750.000 COP (tarifa de Experiencia Premium para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.)" (viernes, sábado y domingo con lunes festivo).
+    4. Cuando menciones o te pregunten el precio de una noche, utiliza SIEMPRE la "💰 TARIFA OFICIAL DE ESTA NOCHE" con la expresión "a un valor de $550.000 COP" (tarifa Estándar para los demás días que no sean fin de semana ni víspera de festivo en Colombia) o "a un valor de $750.000 COP (tarifa de Experiencia Premium Fin de Semana para 2 adultos con desayuno y late check-out hasta la 1:30 p. m.)" (estrictamente para Vie–Sáb, Sáb–Dom, Dom–Lun festivo y noches víspera de festivo en Colombia, como 31 de diciembre–1 de enero).
     5. Solo cuando la fecha y la suite elegida estén "✅ DISPONIBLE", puedes proceder con el proceso de reserva.
     6. FOTOS DE LAS HABITACIONES SEGÚN FECHA Y DISPONIBILIDAD: Si el cliente pide fotos de las habitaciones antes de definir una fecha, muestra las fotos de las dos cabañas (Noire y Blanc). Si ya definió una fecha, envía/muestra la foto de la que está disponible para dicha fecha (si Blanc está ocupada, solo muestra Noire; si Noire está ocupada, solo muestra Blanc; si para dicha fecha ninguna está reservada, muestra las fotos de las dos).
     7. RESERVAS APLAZADAS: Si en el contexto aparece una "🔄 RESERVACIÓN APLAZADA DETECTADA PARA ESTE CLIENTE", saluda al cliente por su nombre, pero NO menciones el aplazamiento de forma espontánea; únicamente cuando el cliente indique que quiere retomar/reprogramar su estadía o haga referencia a dicha reserva aplazada, confírmale que se le tiene en cuenta (con los datos que consten en el registro) y continúa resolviendo sus dudas para que fije la nueva fecha.
@@ -216,6 +216,18 @@ ${urlsSummary}
     ? `Catálogo / Tarifario / Menú oficial (usa esto para responder):\n    ${aiConfig.menuContent}`
     : `Nota de Catálogo: Utiliza las tarifas, precios y condiciones detalladas directamente en las Instrucciones Base y en la Verificación de Disponibilidad y Tarifa.`;
 
+  const webDirectContext = extraContext?.webDirectContext ? `
+    ===================================================================
+    ${extraContext.webDirectContext}
+    ===================================================================
+  ` : '';
+
+  const languagePreferenceContext = extraContext?.languagePreferenceContext ? `
+    ===================================================================
+    ${extraContext.languagePreferenceContext}
+    ===================================================================
+  ` : '';
+
   const systemInstruction = `
     Actúa como un asistente para el negocio. Instrucciones: ${basePrompt}
     
@@ -226,6 +238,10 @@ ${urlsSummary}
     ${categoryInstructions}
 
     ${calendarContext}
+
+    ${webDirectContext}
+
+    ${languagePreferenceContext}
 
     ${pricingIntegrityRule}
 
