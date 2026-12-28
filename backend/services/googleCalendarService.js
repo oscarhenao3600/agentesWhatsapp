@@ -381,10 +381,14 @@ const getNoireBlancNightRateInfo = (ymd) => {
  */
 const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
   if (!text) return [];
+  const monthNamesPatternEarly = Object.keys(MONTH_NAME_MAP).join('|');
   const norm = String(text)
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    // Normalizar "primero" / "1ro" / "1°" cuando actúa como día del mes (ej. "al primero", "el primero", "primero de enero")
+    .replace(/\b(al|del|el|este|para\s+el|para\s+este|hasta\s+el|entre\s+el|noche\s+del)\s+(?:primero|1ro|1°|1º)\b/gi, '$1 1')
+    .replace(new RegExp(`\\b(?:primero|1ro|1°|1º)\\s+(?:de\\s+)?(${monthNamesPatternEarly})\\b`, 'gi'), '1 de $1');
 
   const refYmd = toBogotaDateStr(referenceDate) || new Date().toISOString().slice(0, 10);
   const [refYear, refMonth, refDay] = refYmd.split('-').map(Number);
@@ -433,7 +437,8 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
     sabado: 6, saturday: 6, samedi: 6
   };
   for (const [dayName, targetDow] of Object.entries(weekdayMap)) {
-    const dayRegex = new RegExp(`\\b${dayName}\\b`, 'i');
+    // No sumar el día de la semana relativo si viene acompañado de una fecha explícita (ej. "domingo 3 de enero", "viernes 15")
+    const dayRegex = new RegExp(`\\b${dayName}\\b(?!\\s+(?:el\\s+|dia\\s+)?\\d{1,2}\\b)`, 'i');
     if (dayRegex.test(norm)) {
       const delta = (targetDow - refDow + 7) % 7;
       foundDates.add(addDaysToDateStr(refYmd, delta));
@@ -548,10 +553,10 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
     addSafeYmd(year, monthNum, day);
   }
 
-  // 6. Rangos de días sin mes explícito (ej. "del 5 al 6", "del 5 al día 6", "para el 5 y 6")
+  // 6. Rangos de días sin mes explícito (ej. "del 5 al 6", "para este 31 al primero", "este 30 al 1", "el 31 al 1", "para el 5 y 6")
   // Si el día inicial es menor al día actual, se asume el próximo mes; de lo contrario el mes actual.
   const dayOnlyRangeRegex = new RegExp(
-    `\\b(?:del(?:\\s+dia)?|para\\s+el|entre\\s+el)\\s+(\\d{1,2})\\s*(?:al|a|y|hasta(?:\\s+el)?)\\s*(?:dia\\s+|el\\s+)?(\\d{1,2})\\b(?!\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*[\\/\\-])`,
+    `\\b(?:del(?:\\s+dia)?|desde\\s+el|para\\s+(?:el|este)(?:\\s+dia)?|este(?:\\s+dia)?|entre\\s+el|noches?\\s+del|el(?:\\s+dia)?)\\s+(\\d{1,2})\\s*(?:al|a|y|hasta(?:\\s+el)?|-)\\s*(?:dia\\s+|el\\s+)?(\\d{1,2})\\b(?!\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*[\\/\\-]|\\s*(?:personas?|adultos?|huespedes?|noches?|dias?|pm|am|horas?|cop|\\$|%))`,
     'gi'
   );
   for (const m of norm.matchAll(dayOnlyRangeRegex)) {
@@ -585,10 +590,10 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
     }
   }
 
-  // 7. Día único sin mes explícito (ej. "para el 3", "el día 3", "disponibilidad para el 15")
+  // 7. Día único sin mes explícito (ej. "para el 3", "para este 31", "este 31", "el primero", "disponibilidad el 31?")
   if (foundDates.size === 0) {
     const singleDayOnlyRegex = new RegExp(
-      `\\b(?:para\\s+el(?:\\s+dia)?|el\\s+dia|del\\s+dia|noche\\s+del|libre\\s+el|disponibilidad\\s+(?:para\\s+)?el)\\s+(\\d{1,2})\\b(?!\\s*(?:al|a|y|hasta|-|\\/)\\s*\\d|\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*(?:personas?|adultos?|huespedes?|noches?|dias?|pm|am|horas?|cop|\\$|%))`,
+      `\\b(?:para\\s+(?:el|este)(?:\\s+dia)?|este(?:\\s+dia)?|el\\s+dia|del\\s+dia|noche\\s+del|libre\\s+el|disponibilidad\\s+(?:para\\s+)?(?:el|este)|el)\\s+(\\d{1,2})\\b(?!\\s*(?:al|a|y|hasta|-|\\/)\\s*\\d|\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*(?:personas?|adultos?|huespedes?|noches?|dias?|pm|am|horas?|cop|\\$|%|de\\s+cada|por\\s+ciento))`,
       'gi'
     );
     for (const m of norm.matchAll(singleDayOnlyRegex)) {
