@@ -813,6 +813,7 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
     let extraContext = {};
     let photoSuitePolicy = null;
     let busyEventsForWeb = [];
+    let calendarFetchFailed = false;
     const promptCombined = `${aiConfig?.basePrompt || ''} ${aiConfig?.menuContent || ''}`;
     const isNoireBlancHotel = /\bnoire\b/i.test(promptCombined) && /\bblanc\b/i.test(promptCombined);
     if (aiConfig && (aiConfig.calendarSyncEnabled || aiConfig.businessType === 'hotel' || isNoireBlancHotel)) {
@@ -844,7 +845,7 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
               if (qMax > maxDate) maxDate = qMax;
             }
           }
-          busyEvents = await getCalendarBusyRanges(aiConfig, minDate, maxDate);
+          busyEvents = await getCalendarBusyRanges(aiConfig, minDate, maxDate, { throwOnError: true });
         }
         busyEventsForWeb = busyEvents;
 
@@ -865,7 +866,8 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
           }
         });
       } catch (calErr) {
-        console.warn('[GoogleCalendar] Error consultando disponibilidad para el prompt:', calErr.message);
+        calendarFetchFailed = true;
+        console.error('🚨 [GoogleCalendar] Fallo crítico consultando disponibilidad tras 3 intentos:', calErr.message);
       }
     }
 
@@ -882,7 +884,7 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
           getNoireBlancNightRateInfo
         } = require('../services/googleCalendarService');
 
-        const nightsMap = buildOccupancyByNight(busyEventsForWeb || []);
+        const nightsMap = buildOccupancyByNight(busyEventsForWeb || [], { isNoireBlancHotel });
         const stayNights = [];
         if (webDirectReservation.checkInYmd) {
           let cursor = webDirectReservation.checkInYmd;
@@ -1108,6 +1110,79 @@ const handleIncomingMessage = async (arg1, arg2, arg3, arg4, arg5 = '', arg6 = n
         cleanResponse = cleanResponse.replace(/\$(?=\s+[a-zA-ZáéíóúñÁÉÍÓÚÑ])/g, exactPriceStr);
         // Reemplazar tarifa alucinada de 350.000 / 350,000 si apareciera
         cleanResponse = cleanResponse.replace(/\$?\s*350[.,]000\b/g, exactPriceStr);
+
+        // [CalendarGuard] Si falló la consulta real a Google Calendar y el cliente preguntó por fechas/disponibilidad,
+        // JAMÁS adivinar ni confirmar disponibilidad sin datos reales: escalar al administrador de inmediato.
+        if (calendarFetchFailed && aiConfig?.calendarSyncEnabled) {
+          const { hasReservationOrAvailabilityIntent } = require('../services/googleCalendarService');
+          const askedDates = extractQueriedDatesFromText(messageText || '', new Date()).length > 0;
+          if (askedDates || hasReservationOrAvailabilityIntent(messageText || '') || webDirectReservation) {
+            console.error('🚨 [CalendarGuard] Bloqueando respuesta sin datos reales de Google Calendar; escalando al administrador.');
+            cleanResponse = 'En este momento estoy verificando la disponibilidad exacta en nuestro calendario directamente con el administrador para darte una confirmación 100 % segura. En unos instantes te respondo por este mismo chat. 🌿✨';
+            adminQueryData = {
+              detected: true,
+              question: `Fallo temporal leyendo Google Calendar. Cliente consultó disponibilidad: "${messageText}"`
+            };
+          }
+        }
+
+        // [CalendarGuard] Salvaguarda determinística anti-contradicción entre respuesta de la IA y Google Calendar real
+        if (!calendarFetchFailed && photoSuitePolicy && photoSuitePolicy.hasDefinedDate && Array.isArray(photoSuitePolicy.stayNights) && photoSuitePolicy.stayNights.length > 0 && !webDirectReservation) {
+          const { addDaysToDateStr } = require('../services/googleCalendarService');
+          const normResp = normalizeText(cleanResponse);
+          const saysNoireBusy = /suite\s+noire[^.\n]{0,55}(?:ocupad|no\s+(?:esta|se\s+encuentra|tiene|hay)\s+disponib|reservad)|(?:no\s+(?:tenemos|hay)\s+disponib[^.\n]{0,40}suite\s+noire)/i.test(normResp);
+          const saysBlancBusy = /suite\s+blanc[^.\n]{0,55}(?:ocupad|no\s+(?:esta|se\s+encuentra|tiene|hay)\s+disponib|reservad)|(?:no\s+(?:tenemos|hay)\s+disponib[^.\n]{0,40}suite\s+blanc)/i.test(normResp);
+          const saysNoireFree = /(?:tenemos|hay|esta|se\s+encuentra)\s+disponible[^.\n]{0,35}suite\s+noire|suite\s+noire[^.\n]{0,35}(?:esta|se\s+encuentra)\s+disponible/i.test(normResp);
+          const saysBlancFree = /(?:tenemos|hay|esta|se\s+encuentra)\s+disponible[^.\n]{0,35}suite\s+blanc|suite\s+blanc[^.\n]{0,35}(?:esta|se\s+encuentra)\s+disponible/i.test(normResp);
+          const saysNoneAvailable = /\b(ambas\s+suites[^.\n]{0,35}(?:ocupad|reservad)|no\s+(?:tenemos|hay)\s+disponibilidad\s+(?:en\s+ninguna|para\s+es[ae]s?\s+(?:fecha|noche)))\b/i.test(normResp);
+
+          let calendarContradiction = false;
+          if (photoSuitePolicy.noireAvailable && !photoSuitePolicy.blancAvailable) {
+            if (saysNoireBusy || saysBlancFree || saysNoneAvailable) calendarContradiction = true;
+          } else if (!photoSuitePolicy.noireAvailable && photoSuitePolicy.blancAvailable) {
+            if (saysBlancBusy || saysNoireFree || saysNoneAvailable) calendarContradiction = true;
+          } else if (photoSuitePolicy.noireAvailable && photoSuitePolicy.blancAvailable) {
+            if (saysNoireBusy || saysBlancBusy || saysNoneAvailable) calendarContradiction = true;
+          } else if (!photoSuitePolicy.noireAvailable && !photoSuitePolicy.blancAvailable) {
+            if (saysNoireFree || saysBlancFree) calendarContradiction = true;
+          }
+
+          if (calendarContradiction) {
+            console.warn(`🚨 [CalendarGuard] Contradicción detectada entre IA y Google Calendar para noches [${photoSuitePolicy.stayNights.join(', ')}] (Noire=${photoSuitePolicy.noireAvailable}, Blanc=${photoSuitePolicy.blancAvailable}). Corrigiendo respuesta determinísticamente.`);
+            const nights = photoSuitePolicy.stayNights;
+            const checkInYmd = nights[0];
+            const checkOutYmd = addDaysToDateStr(nights[nights.length - 1], 1);
+            const fmtShort = (ymd) => {
+              const [yy, mm, dd] = ymd.split('-').map(Number);
+              return new Intl.DateTimeFormat('es-CO', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(new Date(Date.UTC(yy, mm - 1, dd, 12, 0, 0)));
+            };
+            const breakdownLines = [];
+            let totalCop = 0;
+            for (const ny of nights) {
+              const ri = getNoireBlancNightRateInfo(ny);
+              const price = ri ? ri.priceCop : 550000;
+              totalCop += price;
+              const isPrem = price === 750000;
+              breakdownLines.push(`• Noche del ${fmtShort(ny)}: $${price.toLocaleString('es-CO')} COP (${isPrem ? 'tarifa de Experiencia Premium Fin de Semana y Festivos, incluye late check-out hasta la 1:30 p. m.' : 'tarifa Estándar, check-out a las 12:00 m.'})`);
+            }
+            const rangeText = nights.length === 1
+              ? `la noche del ${fmtShort(checkInYmd)} al ${fmtShort(checkOutYmd)}`
+              : `las ${nights.length} noches del ${fmtShort(checkInYmd)} al ${fmtShort(checkOutYmd)}`;
+            const totalLine = nights.length === 1
+              ? `a un valor de *$${totalCop.toLocaleString('es-CO')} COP* (para 2 adultos con desayuno artesanal incluido).`
+              : `con el siguiente valor para 2 adultos (desayuno artesanal incluido):\n${breakdownLines.join('\n')}\n*Valor total (${nights.length} noches): $${totalCop.toLocaleString('es-CO')} COP.*`;
+
+            if (photoSuitePolicy.noireAvailable && !photoSuitePolicy.blancAvailable) {
+              cleanResponse = `¡Sí! 🌿 Para ${rangeText} tenemos disponible la *Suite Noire* ${totalLine}\n\n¿Te gustaría que avancemos con tu reserva o prefieres que te comparta más detalles? ✨`;
+            } else if (!photoSuitePolicy.noireAvailable && photoSuitePolicy.blancAvailable) {
+              cleanResponse = `¡Sí! 🌿 Para ${rangeText} tenemos disponible la *Suite Blanc* ${totalLine}\n\n¿Te gustaría que avancemos con tu reserva o prefieres que te comparta más detalles? ✨`;
+            } else if (photoSuitePolicy.noireAvailable && photoSuitePolicy.blancAvailable) {
+              cleanResponse = `¡Sí! 🌿 Para ${rangeText} tenemos disponibles nuestras dos suites (*Suite Noire* y *Suite Blanc*) ${totalLine}\n\n¿Cuál de las dos suites te gustaría elegir para tu estadía? ✨`;
+            } else {
+              cleanResponse = `Para ${rangeText} nuestras dos suites (*Suite Noire* y *Suite Blanc*) ya se encuentran reservadas. 🌿 Si deseas, compárteme otras fechas que tengas en mente y con mucho gusto verifico de inmediato la disponibilidad para ti. ✨`;
+            }
+          }
+        }
       } catch (sanErr) {
         console.warn('[RateSafeguard] Error aplicando salvaguarda de tarifa:', sanErr.message);
       }

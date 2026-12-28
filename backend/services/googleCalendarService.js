@@ -206,26 +206,46 @@ const isPostponementEvent = (summary = '', description = '') => {
 
 /**
  * Detecta si el resumen de un evento es una nota operativa interna (deuda, masaje, decoración, transporte, mascota, aplazamiento)
- * que no representa por sí misma un bloqueo de habitación adicional.
+ * o un día festivo / recordatorio de calendario que NO representa una reserva de habitación.
  */
 const isAuxiliaryCalendarNote = (summary = '') => {
-  const s = String(summary).trim();
+  const s = normalizeMatchText(summary);
   if (!s) return false;
   if (isPostponementEvent(s)) return true;
-  return /\bdebe\b|\bdecor|\bmasaje|\brelajante|\btransporte|\bmascota|\bcortes[ií]a/i.test(s);
+  if (/\bdebe\b|\bdeco\b|\bdecor|\bmasaje|\brelajante|\btransporte|\bmascota|\bcortesia|\bsaldo\b|\babono\b|\bpagar\b|\bpago\s+pendiente|\btransferencia\b/i.test(s)) {
+    return true;
+  }
+  // Festivos y conmemoraciones en Google Calendar (ej. Año Viejo, Año Nuevo, Navidad, Noche Buena, Velitas, Reyes, etc.)
+  if (/\b(ano viejo|ano nuevo|navidad|noche\s*buena|velitas|inmaculada|reyes|festivo|feriado|semana santa|jueves santo|viernes santo|domingo de ramos|pascua|independencia|batalla de boyaca|dia del trabajo|dia de la raza|todos los santos|asuncion|corpus christi|sagrado corazon|ascension|san jose|san pedro|dia de los|dia de las|dia de la|dia del)\b/i.test(s)) {
+    return true;
+  }
+  return false;
 };
 
 /**
- * Identifica a qué suite/cabaña corresponde el resumen de un evento (ej. Noire, Blanc)
+ * Identifica a qué suite/cabaña corresponde un evento (ej. Noire, Blanc)
+ * Revisa primero el título (summary) y como respaldo la descripción (description).
  */
-const detectEventSuite = (summary = '') => {
-  const s = String(summary || '');
-  const hasNoire = /\bnoire\b/i.test(s);
-  const hasBlanc = /\bblanc\b/i.test(s);
-  if (hasNoire && hasBlanc) return ['Noire', 'Blanc'];
-  if (hasNoire) return ['Noire'];
-  if (hasBlanc) return ['Blanc'];
-  return ['General'];
+const detectEventSuite = (summary = '', description = '') => {
+  const checkText = (txt) => {
+    const s = normalizeMatchText(txt);
+    const hasNoire = /\bnoire?\b/i.test(s);
+    const hasBlanc = /\bblanc[ao]?\b/i.test(s);
+    if (hasNoire && hasBlanc) return ['Noire', 'Blanc'];
+    if (hasNoire) return ['Noire'];
+    if (hasBlanc) return ['Blanc'];
+    return null;
+  };
+  return checkText(summary) || checkText(description) || ['General'];
+};
+
+/**
+ * Detecta si un evento sin nombre explícito de suite corresponde a un bloqueo total real del hotel
+ */
+const isExplicitFullHotelBlock = (summary = '') => {
+  const s = normalizeMatchText(summary);
+  if (!s) return false;
+  return /\b(ambas suites|hotel cerrado|cerrado|bloqueo total|bloqueado|mantenimiento general|todas las suites)\b/i.test(s);
 };
 
 /**
@@ -381,7 +401,17 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
   } else if (/\b(manana|tomorrow)\b/i.test(norm)) {
     foundDates.add(addDaysToDateStr(refYmd, 1));
   }
-  if (/\b(fin\s+de\s+semana|finde|weekend)\b/i.test(norm)) {
+  if (/\b(proximo|siguiente|otro)\s+fin\s+de\s+semana\b/i.test(norm)) {
+    const daysUntilFri = ((5 - refDow + 7) % 7) + 7;
+    const friYmd = addDaysToDateStr(refYmd, daysUntilFri);
+    const satYmd = addDaysToDateStr(friYmd, 1);
+    const sunYmd = addDaysToDateStr(friYmd, 2);
+    foundDates.add(friYmd);
+    foundDates.add(satYmd);
+    if (isColombianHoliday(addDaysToDateStr(sunYmd, 1))) {
+      foundDates.add(sunYmd);
+    }
+  } else if (/\b(fin\s+de\s+semana|finde|weekend)\b/i.test(norm)) {
     const daysUntilFri = (5 - refDow + 7) % 7;
     const friYmd = addDaysToDateStr(refYmd, daysUntilFri);
     const satYmd = addDaysToDateStr(friYmd, 1);
@@ -434,17 +464,60 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
     addSafeYmd(Number(m[1]), Number(m[2]), Number(m[3]));
   }
 
-  // 2. Rangos con nombre de mes: "del 7 al 9 de noviembre", "7 y 8 de noviembre", "entre el 7 y el 10 de noviembre"
+  // 2. Rangos con nombre de mes:
+  //    a) Mismo mes: "del 7 al 9 de noviembre", "7 y 8 de noviembre"
+  //    b) Cruce de mes con un solo mes al final: "del 30 al 1 de enero", "del 28 al 2 de marzo"
   const monthNamesPattern = Object.keys(MONTH_NAME_MAP).join('|');
-  const rangeRegex = new RegExp(`\\b(\\d{1,2})\\s*(?:al|a|y|hasta(?:\\s+el)?|-)\\s*(\\d{1,2})\\s*(?:de\\s+|d[e']\\s*)?(${monthNamesPattern})(?:\\s*(?:de|del)?\\s*(20\\d{2}))?\\b`, 'gi');
+  const rangeRegex = new RegExp(`\\b(\\d{1,2})\\s*(?:al|a|y|hasta(?:\\s+el)?|-)\\s*(?:el\\s+|dia\\s+)?(\\d{1,2})\\s*(?:de\\s+|d[e']\\s*)?(${monthNamesPattern})(?:\\s*(?:de|del)?\\s*(20\\d{2}))?\\b`, 'gi');
   for (const m of norm.matchAll(rangeRegex)) {
     const d1 = Number(m[1]);
     const d2 = Number(m[2]);
     const monthNum = MONTH_NAME_MAP[m[3]];
     const year = resolveYear(monthNum, m[4] ? Number(m[4]) : null);
-    if (monthNum && d1 >= 1 && d2 >= d1 && (d2 - d1) <= 15) {
-      for (let d = d1; d <= d2; d++) {
-        addSafeYmd(year, monthNum, d);
+    if (monthNum && d1 >= 1 && d1 <= 31 && d2 >= 1 && d2 <= 31) {
+      if (d2 >= d1 && (d2 - d1) <= 15) {
+        for (let d = d1; d <= d2; d++) {
+          addSafeYmd(year, monthNum, d);
+        }
+      } else if (d1 > d2) {
+        // Cruce de mes (ej. "del 30 al 1 de enero" -> 30 y 31 de diciembre + 1 de enero)
+        const prevMonth = monthNum === 1 ? 12 : monthNum - 1;
+        const prevYear = monthNum === 1 ? year - 1 : year;
+        const startYmd = `${String(prevYear).padStart(4, '0')}-${String(prevMonth).padStart(2, '0')}-${String(d1).padStart(2, '0')}`;
+        const endYmd = `${String(year).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(d2).padStart(2, '0')}`;
+        let cursor = startYmd;
+        let guard = 0;
+        while (cursor <= endYmd && guard <= 15) {
+          foundDates.add(cursor);
+          cursor = addDaysToDateStr(cursor, 1);
+          guard++;
+        }
+      }
+    }
+  }
+
+  // 2b. Rangos explícitos entre dos meses: "del 30 de diciembre al 1 de enero", "30 dic al 2 ene"
+  const crossMonthRangeRegex = new RegExp(
+    `\\b(\\d{1,2})\\s*(?:de\\s+|d[e']\\s*|\\s)\\s*(${monthNamesPattern})(?:\\s*(?:de|del)?\\s*(20\\d{2}))?\\s*(?:al|a|hasta(?:\\s+el)?|-)\\s*(?:el\\s+)?(\\d{1,2})\\s*(?:de\\s+|d[e']\\s*|\\s)\\s*(${monthNamesPattern})(?:\\s*(?:de|del)?\\s*(20\\d{2}))?\\b`,
+    'gi'
+  );
+  for (const m of norm.matchAll(crossMonthRangeRegex)) {
+    const d1 = Number(m[1]);
+    const m1 = MONTH_NAME_MAP[m[2]];
+    const y1 = resolveYear(m1, m[3] ? Number(m[3]) : null);
+    const d2 = Number(m[4]);
+    const m2 = MONTH_NAME_MAP[m[5]];
+    let y2 = resolveYear(m2, m[6] ? Number(m[6]) : null);
+    if (m1 && m2) {
+      if (y2 < y1 || (y2 === y1 && m2 < m1)) y2 = y1 + 1;
+      const startYmd = `${String(y1).padStart(4, '0')}-${String(m1).padStart(2, '0')}-${String(d1).padStart(2, '0')}`;
+      const endYmd = `${String(y2).padStart(4, '0')}-${String(m2).padStart(2, '0')}-${String(d2).padStart(2, '0')}`;
+      let cursor = startYmd;
+      let guard = 0;
+      while (cursor <= endYmd && guard <= 15) {
+        foundDates.add(cursor);
+        cursor = addDaysToDateStr(cursor, 1);
+        guard++;
       }
     }
   }
@@ -484,15 +557,30 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
   for (const m of norm.matchAll(dayOnlyRangeRegex)) {
     const d1 = Number(m[1]);
     const d2 = Number(m[2]);
-    if (d1 >= 1 && d1 <= 31 && d2 >= d1 && (d2 - d1) <= 15) {
+    if (d1 >= 1 && d1 <= 31 && d2 >= 1 && d2 <= 31) {
       let targetMonth = refMonth;
       let targetYear = refYear;
       if (d1 < refDay) {
         targetMonth = refMonth === 12 ? 1 : refMonth + 1;
         targetYear = refMonth === 12 ? refYear + 1 : refYear;
       }
-      for (let d = d1; d <= d2; d++) {
-        addSafeYmd(targetYear, targetMonth, d);
+      if (d2 >= d1 && (d2 - d1) <= 15) {
+        for (let d = d1; d <= d2; d++) {
+          addSafeYmd(targetYear, targetMonth, d);
+        }
+      } else if (d1 > d2) {
+        // Cruce de mes sin nombre de mes (ej. "del 30 al 1")
+        const nextMonth = targetMonth === 12 ? 1 : targetMonth + 1;
+        const nextYear = targetMonth === 12 ? targetYear + 1 : targetYear;
+        const startYmd = `${String(targetYear).padStart(4, '0')}-${String(targetMonth).padStart(2, '0')}-${String(d1).padStart(2, '0')}`;
+        const endYmd = `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-${String(d2).padStart(2, '0')}`;
+        let cursor = startYmd;
+        let guard = 0;
+        while (cursor <= endYmd && guard <= 15) {
+          foundDates.add(cursor);
+          cursor = addDaysToDateStr(cursor, 1);
+          guard++;
+        }
       }
     }
   }
@@ -500,7 +588,7 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
   // 7. Día único sin mes explícito (ej. "para el 3", "el día 3", "disponibilidad para el 15")
   if (foundDates.size === 0) {
     const singleDayOnlyRegex = new RegExp(
-      `\\b(?:para\\s+el(?:\\s+dia)?|el\\s+dia|del\\s+dia|disponibilidad\\s+(?:para\\s+)?el)\\s+(\\d{1,2})\\b(?!\\s*(?:al|a|y|hasta|-|\\/)\\s*\\d|\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*(?:personas?|adultos?|huespedes?|noches?|dias?|pm|am|horas?|cop|\\$|%))`,
+      `\\b(?:para\\s+el(?:\\s+dia)?|el\\s+dia|del\\s+dia|noche\\s+del|libre\\s+el|disponibilidad\\s+(?:para\\s+)?el)\\s+(\\d{1,2})\\b(?!\\s*(?:al|a|y|hasta|-|\\/)\\s*\\d|\\s*(?:de\\s+|d[e']\\s*)?(?:${monthNamesPattern})|\\s*(?:personas?|adultos?|huespedes?|noches?|dias?|pm|am|horas?|cop|\\$|%))`,
       'gi'
     );
     for (const m of norm.matchAll(singleDayOnlyRegex)) {
@@ -521,49 +609,77 @@ const extractQueriedDatesFromText = (text = '', referenceDate = new Date()) => {
 };
 
 /**
- * Consulta los eventos ocupados en el calendario en un rango amplio de fechas (por defecto 365 días)
+ * Consulta los eventos ocupados en el calendario en un rango amplio de fechas (por defecto 365 días).
+ * Incluye paginación completa (nextPageToken) y hasta 3 reintentos automáticos ante fallos de red/API
+ * para garantizar una lectura exhaustiva y evitar respuestas con calendario incompleto o vacío.
  */
-const getCalendarBusyRanges = async (aiConfig, startDate, endDate) => {
-  try {
-    if (!aiConfig || !aiConfig.calendarSyncEnabled) return [];
+const getCalendarBusyRanges = async (aiConfig, startDate, endDate, { throwOnError = false } = {}) => {
+  if (!aiConfig || !aiConfig.calendarSyncEnabled) return [];
 
-    const { calendar, calendarId } = getCalendarClient(aiConfig);
+  const maxAttempts = 3;
+  let lastError = null;
 
-    // Iniciar 1 día atrás para cubrir estadías en curso y consultar hasta 365 días hacia adelante
-    const defaultStart = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const defaultEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const { calendar, calendarId } = getCalendarClient(aiConfig);
 
-    const timeMin = startDate ? new Date(startDate).toISOString() : defaultStart.toISOString();
-    const timeMax = endDate ? new Date(endDate).toISOString() : defaultEnd.toISOString();
+      // Iniciar 1 día atrás para cubrir estadías en curso y consultar hasta 365 días hacia adelante
+      const defaultStart = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const defaultEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
 
-    const response = await calendar.events.list({
-      calendarId: calendarId,
-      timeMin: timeMin,
-      timeMax: timeMax,
-      maxResults: 2500,
-      singleEvents: true,
-      orderBy: 'startTime'
-    });
+      const timeMin = startDate ? new Date(startDate).toISOString() : defaultStart.toISOString();
+      const timeMax = endDate ? new Date(endDate).toISOString() : defaultEnd.toISOString();
 
-    const items = (response.data.items || []).filter(ev => ev.status !== 'cancelled');
-    return items.map(ev => ({
-      id: ev.id,
-      summary: ev.summary || 'Ocupado',
-      description: ev.description || '',
-      start: ev.start?.dateTime || ev.start?.date,
-      end: ev.end?.dateTime || ev.end?.date,
-      isAllDay: Boolean(ev.start?.date && !ev.start?.dateTime)
-    }));
-  } catch (error) {
-    console.warn('[GoogleCalendar] No se pudieron obtener rangos ocupados:', error.message);
-    return [];
+      const allItems = [];
+      let pageToken = undefined;
+      let pageGuard = 0;
+
+      do {
+        const response = await calendar.events.list({
+          calendarId: calendarId,
+          timeMin: timeMin,
+          timeMax: timeMax,
+          maxResults: 2500,
+          singleEvents: true,
+          orderBy: 'startTime',
+          pageToken
+        });
+        const pageItems = (response.data.items || []).filter(ev => ev.status !== 'cancelled');
+        allItems.push(...pageItems);
+        pageToken = response.data.nextPageToken;
+        pageGuard++;
+      } while (pageToken && pageGuard < 10);
+
+      return allItems.map(ev => ({
+        id: ev.id,
+        summary: ev.summary || 'Ocupado',
+        description: ev.description || '',
+        start: ev.start?.dateTime || ev.start?.date,
+        end: ev.end?.dateTime || ev.end?.date,
+        isAllDay: Boolean(ev.start?.date && !ev.start?.dateTime)
+      }));
+    } catch (error) {
+      lastError = error;
+      console.warn(`[GoogleCalendar] Intento ${attempt}/${maxAttempts} fallido al consultar calendario:`, error.message);
+      if (attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, 700 * attempt));
+      }
+    }
   }
+
+  console.error('[GoogleCalendar] Error definitivo tras 3 intentos consultando calendario:', lastError?.message);
+  if (throwOnError) {
+    throw lastError || new Error('No se pudo consultar Google Calendar');
+  }
+  return [];
 };
 
 /**
- * Construye un mapa de ocupación noche por noche y genera el resumen estructurado para el prompt de IA
+ * Construye un mapa de ocupación noche por noche y genera el resumen estructurado para el prompt de IA.
+ * Cuando isNoireBlancHotel=true, ÚNICAMENTE los eventos que mencionen "Noire", "Blanc" o un bloqueo total explícito
+ * marcan ocupación, evitando que notas personales, deudas sin la palabra "debe" o festivos bloqueen suites falsamente.
  */
-const buildOccupancyByNight = (busyEvents = []) => {
+const buildOccupancyByNight = (busyEvents = [], { isNoireBlancHotel = false } = {}) => {
   const nightsMap = new Map(); // YYYY-MM-DD -> Set('Noire' | 'Blanc' | 'General')
 
   for (const ev of busyEvents) {
@@ -574,7 +690,10 @@ const buildOccupancyByNight = (busyEvents = []) => {
     const endYmd = ev.end ? toBogotaDateStr(ev.end) : addDaysToDateStr(startYmd, 1);
     if (!startYmd) continue;
 
-    const suites = detectEventSuite(ev.summary);
+    const suites = detectEventSuite(ev.summary, ev.description);
+    if (isNoireBlancHotel && suites.length === 1 && suites[0] === 'General' && !isExplicitFullHotelBlock(ev.summary)) {
+      continue;
+    }
 
     // En reservas de alojamiento, las noches ocupadas van desde startYmd (Check-in) hasta el día anterior a endYmd (Check-out)
     let cursor = startYmd;
@@ -636,7 +755,7 @@ const hasReservationOrAvailabilityIntent = (text = '') => {
  *   - Si ambas están ocupadas: ninguna disponible para esa fecha.
  */
 const resolvePhotoSuitePolicy = (busyEvents = [], { userMessage = '', history = [] } = {}) => {
-  const nightsMap = buildOccupancyByNight(busyEvents);
+  const nightsMap = buildOccupancyByNight(busyEvents, { isNoireBlancHotel: true });
   const now = new Date();
   const userHistoryMsgs = Array.isArray(history)
     ? history.filter(m => m.role === 'user').slice(-6).map(m => m.content || '')
@@ -903,11 +1022,11 @@ const formatCalendarAvailabilityForPrompt = (busyEvents = [], { userMessage = ''
   const todayYmd = toBogotaDateStr(new Date());
   const todayHuman = formatHumanDateEs(todayYmd);
 
-  const nightsMap = buildOccupancyByNight(busyEvents);
-
   // Detectar si el negocio maneja las suites Noire y Blanc
   const promptText = `${aiConfig?.basePrompt || ''} ${aiConfig?.menuContent || ''}`;
   const isNoireBlancHotel = /\bnoire\b/i.test(promptText) && /\bblanc\b/i.test(promptText);
+
+  const nightsMap = buildOccupancyByNight(busyEvents, { isNoireBlancHotel });
 
   const describeNightStatus = (ymd) => {
     const occupiedSet = nightsMap.get(ymd) || new Set();
@@ -1054,6 +1173,23 @@ const formatCalendarAvailabilityForPrompt = (busyEvents = [], { userMessage = ''
     } else if (!photoPolicy.hasDefinedDate && bookingOrAvailIntent) {
       lines.push(`📌 ACCIÓN OBLIGATORIA PARA INTENCIÓN DE RESERVA SIN FECHA AÚN:`);
       lines.push(`   • El cliente desea reservar pero aún no ha indicado la fecha ni la suite. Menciona nuestras dos suites (*Suite Noire* y *Suite Blanc*) y pregúntale en un solo mensaje para qué fecha(s) desea reservar y por cuál de las dos suites está interesado(a).`);
+    }
+
+    if (photoPolicy.hasDefinedDate && photoPolicy.stayNights.length > 0) {
+      const stayBreakdown = photoPolicy.stayNights.map(ymd => {
+        const r = getNoireBlancNightRateInfo(ymd);
+        return `${formatHumanDateEs(ymd)}: ${r ? r.formattedPrice : '$550.000 COP'}`;
+      });
+      const stayTotalCop = photoPolicy.stayNights.reduce((acc, ymd) => {
+        const r = getNoireBlancNightRateInfo(ymd);
+        return acc + (r ? r.priceCop : 550000);
+      }, 0);
+      const checkOutYmd = addDaysToDateStr(photoPolicy.stayNights[photoPolicy.stayNights.length - 1], 1);
+      lines.push(`🧾 RESUMEN CONSOLIDADO VERIFICADO EN GOOGLE CALENDAR PARA LA ESTADÍA CONSULTADA (${photoPolicy.stayNights.length} noche(s): Check-in ${photoPolicy.stayNights[0]} -> Check-out ${checkOutYmd}):`);
+      lines.push(`   • *Suite Noire*: ${photoPolicy.noireAvailable ? '✅ DISPONIBLE todas las noches de la estadía' : '❌ OCUPADA en al menos una noche de la estadía'}`);
+      lines.push(`   • *Suite Blanc*: ${photoPolicy.blancAvailable ? '✅ DISPONIBLE todas las noches de la estadía' : '❌ OCUPADA en al menos una noche de la estadía'}`);
+      lines.push(`   • Desglose oficial por noche (2 adultos): ${stayBreakdown.join(' + ')} → TOTAL ESTADÍA: $${stayTotalCop.toLocaleString('es-CO')} COP`);
+      lines.push(`   • REGLA ABSOLUTA: JAMÁS inviertas ni contradigas este resumen. Si *Suite Noire* dice ✅ DISPONIBLE y *Suite Blanc* dice ❌ OCUPADA, ofrece SOLO *Suite Noire* y NUNCA digas que Noire está ocupada ni que Blanc está disponible.`);
     }
 
     lines.push(`📸 REGLA OBLIGATORIA PARA MOSTRAR / ENVIAR FOTOS DE LAS HABITACIONES O CABAÑAS (NOIRE Y BLANC):`);
