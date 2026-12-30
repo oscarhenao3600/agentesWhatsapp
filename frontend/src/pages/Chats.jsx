@@ -15,10 +15,62 @@ import {
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 
-const formatTime = (dateStr) => {
-  if (!dateStr) return '';
+const parseValidDate = (dateStr) => {
+  if (!dateStr) return null;
   const date = new Date(dateStr);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const formatTime = (dateStr) => {
+  const date = parseValidDate(dateStr);
+  if (!date) return '';
   return date.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+};
+
+const formatShortDate = (dateStr) => {
+  const date = parseValidDate(dateStr);
+  if (!date) return '';
+  return date.toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
+};
+
+const formatDateTime = (dateStr) => {
+  const date = parseValidDate(dateStr);
+  if (!date) return '';
+  return `${formatShortDate(date)} · ${formatTime(date)}`;
+};
+
+const getDateKey = (dateStr) => {
+  const date = parseValidDate(dateStr);
+  if (!date) return '';
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const formatDateDivider = (dateStr) => {
+  const date = parseValidDate(dateStr);
+  if (!date) return '';
+
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+
+  const key = getDateKey(date);
+  const shortDate = formatShortDate(date);
+
+  if (key === getDateKey(today)) return `Hoy · ${shortDate}`;
+  if (key === getDateKey(yesterday)) return `Ayer · ${shortDate}`;
+
+  return date.toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric'
+  });
 };
 
 const ChatsSidebarHeader = ({
@@ -222,7 +274,10 @@ const ChatListItem = ({ chat, isActive, isSelectionMode, isSelected, onSelectCha
                 </small>
               )}
             </span>
-            <span className="chat-time">{formatTime(chat.lastInteraction)}</span>
+            <div className="chat-time-meta" title={formatDateTime(chat.lastInteraction)}>
+              <span className="chat-date">{formatShortDate(chat.lastInteraction)}</span>
+              <span className="chat-time">{formatTime(chat.lastInteraction)}</span>
+            </div>
           </div>
           <div className="chat-last-msg">
             <p>{lastMsg ? lastMsg.content : 'Sin mensajes'}</p>
@@ -348,14 +403,29 @@ const ActiveChatView = ({ selectedChat, onBack, onDeleteSingle, onToggleBotPause
     </div>
 
     <div className="chat-messages">
-      {selectedChat.messages.map((msg) => (
-        <div key={msg._id || `${msg.timestamp}-${msg.role}-${msg.content}`} className={`message-wrapper ${msg.role === 'user' ? 'user' : 'assistant'}`}>
-          <div className="message-bubble">
-            <p>{msg.content}</p>
-            <span className="msg-time">{formatTime(msg.timestamp)}</span>
-          </div>
-        </div>
-      ))}
+      {selectedChat.messages.map((msg, index) => {
+        const currentDateKey = getDateKey(msg.timestamp);
+        const prevDateKey = index > 0 ? getDateKey(selectedChat.messages[index - 1]?.timestamp) : '';
+        const showDateDivider = currentDateKey && currentDateKey !== prevDateKey;
+
+        return (
+          <React.Fragment key={msg._id || `${msg.timestamp}-${msg.role}-${index}`}>
+            {showDateDivider && (
+              <div className="chat-date-divider">
+                <span>{formatDateDivider(msg.timestamp)}</span>
+              </div>
+            )}
+            <div className={`message-wrapper ${msg.role === 'user' ? 'user' : 'assistant'}`}>
+              <div className="message-bubble">
+                <p>{msg.content}</p>
+                <span className="msg-time" title={formatDateTime(msg.timestamp)}>
+                  {formatDateTime(msg.timestamp)}
+                </span>
+              </div>
+            </div>
+          </React.Fragment>
+        );
+      })}
     </div>
 
     <form onSubmit={onSendManual} className="chat-input-area">

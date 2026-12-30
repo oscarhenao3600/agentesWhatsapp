@@ -954,6 +954,8 @@ select.input-field option {
 .chat-name-row {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
   margin-bottom: 4px;
 }
 
@@ -961,11 +963,33 @@ select.input-field option {
   font-weight: 600;
   font-size: 15px;
   color: var(--text-primary);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.chat-time-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.chat-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.2;
 }
 
 .chat-time {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-secondary);
+  opacity: 0.85;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .chat-last-msg p {
@@ -1074,12 +1098,32 @@ select.input-field option {
   border-bottom-right-radius: 4px;
 }
 
+.chat-date-divider {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 6px 0 2px;
+}
+
+.chat-date-divider span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  padding: 4px 12px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm);
+  letter-spacing: 0.01em;
+}
+
 .msg-time {
-  font-size: 10px;
-  opacity: 0.6;
+  font-size: 10.5px;
+  opacity: 0.78;
   display: block;
-  margin-top: 5px;
+  margin-top: 6px;
   text-align: right;
+  white-space: nowrap;
 }
 
 .chat-input-area {

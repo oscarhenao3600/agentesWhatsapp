@@ -803,12 +803,12 @@ const resolvePhotoSuitePolicy = (busyEvents = [], { userMessage = '', history = 
     };
   }
 
-  // Si el cliente indicó un rango de entrada y salida (ej. "del 15 al 16 de noviembre" o "check-out 16"),
+  // Si el cliente indicó un rango de entrada y salida (ej. "del 15 al 16 de noviembre", "de hoy para mañana" o "check-out 16"),
   // la última fecha consecutiva corresponde al día de salida (Check-out 12:00 m.) y no a una noche adicional.
   let stayNights = [...clientDefinedDates];
   if (
     stayNights.length >= 2 &&
-    /\b(al|hasta|salida|salir|check\s*-?\s*out)\b/i.test(relevantText)
+    /\b(al|hasta|salida|salir|check\s*-?\s*out)\b|\bhoy\s+(?:para|a)\s+ma[nñ]ana\b/i.test(relevantText)
   ) {
     const lastYmd = stayNights[stayNights.length - 1];
     const prevYmd = stayNights[stayNights.length - 2];
